@@ -4,9 +4,8 @@ from pathlib import Path
 
 from finance_tracker.config import Settings
 from finance_tracker.models import CanonicalTransaction, EmailMessage
-from finance_tracker.notifications import TransactionNotificationQueue
 from finance_tracker.state import JsonStateStore, State
-from finance_tracker.worker_loop import sync_labeled_messages
+from finance_tracker.worker_loop import run_worker_iteration, sync_labeled_messages
 
 
 def _fixture_text(name: str) -> str:
@@ -49,6 +48,31 @@ class FakeSheetsWriter:
 
     def link_email(self, gmail_message_id: str, canonical_id: str, relationship: str) -> None:
         self.links.append((gmail_message_id, canonical_id, relationship))
+
+
+class FakeTelegramSender:
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, str, str | None]] = []
+
+    def send_new_transaction(self, transaction: CanonicalTransaction, message: EmailMessage, spreadsheet_url: str | None) -> None:
+        self.calls.append((transaction.canonical_id, message.gmail_message_id, spreadsheet_url))
+
+
+class FakeSheetsWriterNoInsert(FakeSheetsWriter):
+    def upsert_transaction(self, transaction: CanonicalTransaction) -> bool:
+        self.transactions.append(transaction.canonical_id)
+        return False
+
+
+class EmptyQueue:
+    def __init__(self) -> None:
+        self.acked: list[object] = []
+
+    def claim(self):
+        return [], None
+
+    def ack(self, source_path) -> None:
+        self.acked.append(source_path)
 
 
 def settings(tmp_path: Path) -> Settings:
@@ -139,28 +163,75 @@ def test_sync_labeled_messages_continues_after_unparseable_messages(tmp_path: Pa
     ]
 
 
-def test_sync_labeled_messages_enqueues_notifications_only_for_inserted_rows(tmp_path: Path) -> None:
+def test_sync_labeled_messages_sends_one_notification_for_one_inserted_transaction(tmp_path: Path) -> None:
     client = FakeGmailClient()
     client.messages = [
         _message("msg-1", "10", "Compra", _fixture_text("tenpo_purchase.txt")),
-        _message("msg-2", "11", "Compra", _fixture_text("tenpo_purchase.txt")),
     ]
     sheets = FakeSheetsWriter()
     state_store = JsonStateStore(tmp_path / "state.json")
-    notification_path = tmp_path / "telegram_notifications.jsonl"
+    telegram_sender = FakeTelegramSender()
 
     processed = sync_labeled_messages(
         settings(tmp_path),
         client,
         sheets,
         state_store,
-        notification_queue=TransactionNotificationQueue(
-            notification_path,
-            "https://docs.google.com/spreadsheets/d/sheet-id/edit",
-        ),
+        telegram_sender=telegram_sender,
     )
 
-    events = notification_path.read_text(encoding="utf-8").splitlines()
-    assert processed == 2
-    assert len(events) == 1
-    assert "https://docs.google.com/spreadsheets/d/sheet-id/edit" in events[0]
+    assert processed == 1
+    assert len(telegram_sender.calls) == 1
+    assert telegram_sender.calls[0][2] == "https://docs.google.com/spreadsheets/d/sheet-id/edit"
+
+
+def test_sync_labeled_messages_does_not_send_when_transaction_is_not_inserted(tmp_path: Path) -> None:
+    client = FakeGmailClient()
+    client.messages = [_message("msg-1", "10", "Compra", _fixture_text("tenpo_purchase.txt"))]
+    sheets = FakeSheetsWriterNoInsert()
+    state_store = JsonStateStore(tmp_path / "state.json")
+    telegram_sender = FakeTelegramSender()
+
+    processed = sync_labeled_messages(
+        settings(tmp_path),
+        client,
+        sheets,
+        state_store,
+        telegram_sender=telegram_sender,
+    )
+
+    assert processed == 1
+    assert telegram_sender.calls == []
+
+
+def test_sync_labeled_messages_without_telegram_config_does_not_crash(tmp_path: Path) -> None:
+    client = FakeGmailClient()
+    client.messages = [_message("msg-1", "10", "Compra", _fixture_text("tenpo_purchase.txt"))]
+    sheets = FakeSheetsWriter()
+    state_store = JsonStateStore(tmp_path / "state.json")
+
+    processed = sync_labeled_messages(settings(tmp_path), client, sheets, state_store, telegram_sender=None)
+
+    assert processed == 1
+
+
+def test_run_worker_iteration_does_not_emit_on_empty_poll(tmp_path: Path) -> None:
+    client = FakeGmailClient()
+    client.messages = []
+    sheets = FakeSheetsWriter()
+    state_store = JsonStateStore(tmp_path / "state.json")
+    queue = EmptyQueue()
+    telegram_sender = FakeTelegramSender()
+
+    processed = run_worker_iteration(
+        settings(tmp_path),
+        client,
+        sheets,
+        queue,
+        state_store,
+        live_enabled=True,
+        telegram_sender=telegram_sender,
+    )
+
+    assert processed == 0
+    assert telegram_sender.calls == []

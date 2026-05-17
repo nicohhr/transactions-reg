@@ -16,6 +16,8 @@ def test_settings_reads_notification_queue_and_spreadsheet_url(monkeypatch, tmp_
     monkeypatch.setenv("FINANCE_SHEET_ID", "sheet-id")
     monkeypatch.setenv("FINANCE_NOTIFICATION_QUEUE_PATH", str(tmp_path / "notifications.jsonl"))
     monkeypatch.setenv("FINANCE_PARSE_FAILURE_QUEUE_PATH", str(tmp_path / "parse_failures.jsonl"))
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "bot-token")
+    monkeypatch.setenv("TELEGRAM_CHAT_ID", "chat-id")
     monkeypatch.delenv("FINANCE_SPREADSHEET_URL", raising=False)
 
     settings = Settings.from_env()
@@ -23,6 +25,8 @@ def test_settings_reads_notification_queue_and_spreadsheet_url(monkeypatch, tmp_
     assert settings.notification_queue_path == tmp_path / "notifications.jsonl"
     assert settings.parse_failure_queue_path == tmp_path / "parse_failures.jsonl"
     assert settings.spreadsheet_url == "https://docs.google.com/spreadsheets/d/sheet-id/edit"
+    assert settings.telegram_bot_token == "bot-token"
+    assert settings.telegram_chat_id == "chat-id"
 
 
 def test_drain_telegram_notifications_prints_messages_and_acks(monkeypatch, tmp_path, capsys) -> None:

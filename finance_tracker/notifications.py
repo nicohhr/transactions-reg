@@ -2,11 +2,16 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timezone
+import json
+import logging
 from pathlib import Path
 from typing import Any
+from urllib.request import Request, urlopen
 
 from finance_tracker.models import CanonicalTransaction, EmailMessage
 from finance_tracker.state import JsonlQueue
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -16,6 +21,46 @@ class TransactionNotificationQueue:
 
     def enqueue_new_transaction(self, transaction: CanonicalTransaction, message: EmailMessage) -> None:
         JsonlQueue(self.path).enqueue(transaction_notification_event(transaction, message, self.spreadsheet_url))
+
+
+@dataclass(frozen=True)
+class TelegramSender:
+    bot_token: str
+    chat_id: str
+    timeout_seconds: float = 10.0
+
+    def send_new_transaction(
+        self,
+        transaction: CanonicalTransaction,
+        message: EmailMessage,
+        spreadsheet_url: str | None,
+    ) -> None:
+        self.send_message(format_telegram_message(transaction_notification_event(transaction, message, spreadsheet_url)))
+
+    def send_message(self, text: str) -> None:
+        request = Request(
+            f"https://api.telegram.org/bot{self.bot_token}/sendMessage",
+            data=json.dumps(
+                {
+                    "chat_id": self.chat_id,
+                    "text": text,
+                    "disable_web_page_preview": True,
+                }
+            ).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        try:
+            with urlopen(request, timeout=self.timeout_seconds) as response:
+                response.read()
+        except Exception as exc:  # pragma: no cover - network failures are environment-specific
+            logger.warning("Failed to send Telegram notification: %s", exc)
+
+
+def build_telegram_sender(bot_token: str | None, chat_id: str | None) -> TelegramSender | None:
+    if not bot_token or not chat_id:
+        logger.info("Telegram notifications disabled: TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID are not both configured")
+        return None
+    return TelegramSender(bot_token=bot_token, chat_id=chat_id)
 
 
 def transaction_notification_event(

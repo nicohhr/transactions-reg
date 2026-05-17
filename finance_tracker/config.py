@@ -5,6 +5,17 @@ import os
 from pathlib import Path
 
 
+def _env(*names: str) -> str | None:
+    for name in names:
+        value = os.getenv(name)
+        if value is None:
+            continue
+        value = value.strip()
+        if value:
+            return value
+    return None
+
+
 @dataclass(frozen=True)
 class Settings:
     sheet_id: str | None
@@ -17,21 +28,25 @@ class Settings:
     notification_queue_path: Path
     spreadsheet_url: str | None
     parse_failure_queue_path: Path = field(default_factory=lambda: Path("./data/parse_failures.jsonl"))
+    telegram_bot_token: str | None = None
+    telegram_chat_id: str | None = None
 
     @classmethod
     def from_env(cls) -> "Settings":
-        sheet_id = os.getenv("FINANCE_SHEET_ID")
+        sheet_id = _env("FINANCE_SHEET_ID")
         return cls(
             sheet_id=sheet_id,
             gmail_label=os.getenv("FINANCE_GMAIL_LABEL", "transactions"),
-            gmail_label_id=os.getenv("FINANCE_GMAIL_LABEL_ID"),
-            pubsub_topic=os.getenv("FINANCE_PUBSUB_TOPIC"),
-            webhook_secret=os.getenv("FINANCE_WEBHOOK_SECRET"),
+            gmail_label_id=_env("FINANCE_GMAIL_LABEL_ID"),
+            pubsub_topic=_env("FINANCE_PUBSUB_TOPIC"),
+            webhook_secret=_env("FINANCE_WEBHOOK_SECRET"),
             state_path=Path(os.getenv("FINANCE_STATE_PATH", "./data/state.json")),
             queue_path=Path(os.getenv("FINANCE_QUEUE_PATH", "./data/queue.jsonl")),
             notification_queue_path=Path(os.getenv("FINANCE_NOTIFICATION_QUEUE_PATH", "./data/telegram_notifications.jsonl")),
-            spreadsheet_url=os.getenv("FINANCE_SPREADSHEET_URL") or spreadsheet_url_for_id(sheet_id),
+            spreadsheet_url=_env("FINANCE_SPREADSHEET_URL") or spreadsheet_url_for_id(sheet_id),
             parse_failure_queue_path=Path(os.getenv("FINANCE_PARSE_FAILURE_QUEUE_PATH", "./data/parse_failures.jsonl")),
+            telegram_bot_token=_env("TELEGRAM_BOT_TOKEN", "FINANCE_TELEGRAM_BOT_TOKEN"),
+            telegram_chat_id=_env("TELEGRAM_CHAT_ID", "FINANCE_TELEGRAM_CHAT_ID"),
         )
 
 

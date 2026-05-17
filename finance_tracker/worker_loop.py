@@ -10,7 +10,7 @@ from finance_tracker.dedupe import DedupeStore
 from finance_tracker.google_runtime import build_runtime_clients, google_oauth_credentials, live_runtime_enabled
 from finance_tracker.gmail_client import GmailClient
 from finance_tracker.models import EmailMessage
-from finance_tracker.notifications import TransactionNotificationQueue
+from finance_tracker.notifications import TelegramSender, TransactionNotificationQueue, build_telegram_sender
 from finance_tracker.sheets import SheetsWriter
 from finance_tracker.state import JsonStateStore, JsonlQueue
 from finance_tracker.worker import ingest_messages, process_notifications
@@ -24,6 +24,7 @@ def sync_labeled_messages(
     dedupe: DedupeStore | None = None,
     after: str | None = None,
     before: str | None = None,
+    telegram_sender: TelegramSender | None = None,
     notification_queue: TransactionNotificationQueue | None = None,
 ) -> int:
     dedupe = dedupe or DedupeStore()
@@ -38,6 +39,7 @@ def sync_labeled_messages(
             sheets,
             state,
             dedupe,
+            telegram_sender=telegram_sender,
             notification_queue=notification_queue,
             parse_failure_queue_path=settings.parse_failure_queue_path,
             settings=settings,
@@ -56,31 +58,31 @@ def run_worker_iteration(
     queue: JsonlQueue,
     state_store: JsonStateStore,
     live_enabled: bool,
+    telegram_sender: TelegramSender | None = None,
 ) -> int:
     if not live_enabled:
         return 0
 
     notifications, source_path = queue.claim()
-    notification_queue = TransactionNotificationQueue(settings.notification_queue_path, settings.spreadsheet_url)
     processed = process_notifications(
         notifications,
         gmail,
         sheets,
         state_store,
-        notification_queue=notification_queue,
+        telegram_sender=telegram_sender,
         parse_failure_queue_path=settings.parse_failure_queue_path,
         settings=settings,
     )
     queue.ack(source_path)
     if settings.pubsub_topic is None:
-        processed += sync_labeled_messages(settings, gmail, sheets, state_store, notification_queue=notification_queue)
+        processed += sync_labeled_messages(settings, gmail, sheets, state_store, telegram_sender=telegram_sender)
         notifications, source_path = queue.claim()
         processed += process_notifications(
             notifications,
             gmail,
             sheets,
             state_store,
-            notification_queue=notification_queue,
+            telegram_sender=telegram_sender,
             parse_failure_queue_path=settings.parse_failure_queue_path,
             settings=settings,
         )
@@ -126,9 +128,18 @@ def main(argv: Sequence[str] | None = None) -> None:
     gmail, sheets = build_runtime_clients(settings.sheet_id, Path(args.dry_run_out), credentials)
     state_store = JsonStateStore(settings.state_path)
     live_enabled = live_runtime_enabled(settings.sheet_id, credentials)
+    telegram_sender = build_telegram_sender(settings.telegram_bot_token, settings.telegram_chat_id)
 
     while True:
-        processed = run_worker_iteration(settings, gmail, sheets, queue, state_store, live_enabled=live_enabled)
+        processed = run_worker_iteration(
+            settings,
+            gmail,
+            sheets,
+            queue,
+            state_store,
+            live_enabled=live_enabled,
+            telegram_sender=telegram_sender,
+        )
         if args.once:
             print(f"processed={processed}")
             return

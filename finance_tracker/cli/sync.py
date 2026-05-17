@@ -6,7 +6,7 @@ from typing import Sequence
 
 from finance_tracker.config import Settings
 from finance_tracker.google_runtime import build_runtime_clients, google_oauth_credentials, live_runtime_enabled
-from finance_tracker.notifications import TransactionNotificationQueue
+from finance_tracker.notifications import build_telegram_sender
 from finance_tracker.state import JsonStateStore
 from finance_tracker.worker_loop import sync_labeled_messages
 
@@ -25,6 +25,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         return
 
     gmail, sheets = build_runtime_clients(settings.sheet_id, Path(args.dry_run_out), credentials)
+    telegram_sender = build_telegram_sender(settings.telegram_bot_token, settings.telegram_chat_id)
     processed = sync_labeled_messages(
         settings,
         gmail,
@@ -32,7 +33,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         JsonStateStore(settings.state_path),
         after=args.after,
         before=args.before,
-        notification_queue=TransactionNotificationQueue(settings.notification_queue_path, settings.spreadsheet_url),
+        telegram_sender=telegram_sender,
     )
     print(f"processed={processed}")
 

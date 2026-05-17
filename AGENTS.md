@@ -1,5 +1,11 @@
 # Finance Gmail Tracker
 
+## CRITICAL: Update documentation before commits
+
+- Before any `git commit` in this repository, update `README.md` and this `AGENTS.md` so they match the current runtime behavior, environment variables, cron jobs or the explicit absence of cron jobs, and the supported operational commands.
+- Treat those documentation updates as part of the same commit as the code change they describe.
+- Do not commit repo changes until the documentation is current enough that Hermes can understand how the integration works from the repo itself.
+
 ## Architecture
 
 - The worker is the production path for local use.
@@ -7,6 +13,7 @@
 - Pub/Sub push support is optional. When configured, the webhook only authenticates the push request, decodes the payload, and writes it to `FINANCE_QUEUE_PATH`.
 - The queue is durable JSONL on disk. Duplicate or out-of-order notifications must remain harmless.
 - Interrupted queue batches are held in `FINANCE_QUEUE_PATH.processing` and retried automatically on the next worker run.
+- Telegram notifications are sent directly from the worker when a newly inserted canonical transaction is found. The JSONL notification queue and drain command are manual fallback tools only.
 - Deterministic parser failures are written to `FINANCE_PARSE_FAILURE_QUEUE_PATH` as durable JSONL events. Draining that queue spawns Hermes from the repository workdir, one event at a time.
 - Google API access is optional. If OAuth env vars are absent, commands stay in dry-run/no-op mode and do not call Google APIs.
 - The Gmail label defaults to `transactions`.
@@ -15,7 +22,7 @@
 
 - **Mode**: incremental-only (no backfill). The state file was seeded so all currently labeled emails are treated as pre-existing; only future labeled emails are processed.
 - **Polling frequency**: 30 seconds (`finance-worker-loop --poll-interval-seconds 30`).
-- **Telegram notifications**: a watcher cron job drains `data/telegram_notifications.jsonl` every minute and sends new-transaction messages to the Telegram home channel.
+- **Telegram notifications**: the worker sends new-transaction messages directly when it inserts a new canonical transaction. No scheduled Hermes or cron watcher is required.
 - **Parse-failure repairs**: a watcher cron job drains `data/parse_failures.jsonl` every minute and spawns Hermes for each failure event. Hermes is configured to use Codex gpt-5.4-mini for code changes and plan execution.
 
 ## Runtime Modes
@@ -52,7 +59,11 @@
 - `FINANCE_QUEUE_PATH`
   - Durable queue file. Defaults to `./data/queue.jsonl`.
 - `FINANCE_NOTIFICATION_QUEUE_PATH`
-  - Durable Telegram notification queue file. Defaults to `./data/telegram_notifications.jsonl`.
+  - Manual fallback queue file for queued Telegram notifications. Defaults to `./data/telegram_notifications.jsonl`.
+- `TELEGRAM_BOT_TOKEN` / `FINANCE_TELEGRAM_BOT_TOKEN`
+  - Telegram bot token used by the worker and the manual fallback drain command.
+- `TELEGRAM_CHAT_ID` / `FINANCE_TELEGRAM_CHAT_ID`
+  - Telegram chat ID used by the worker and the manual fallback drain command.
 - `FINANCE_PARSE_FAILURE_QUEUE_PATH`
   - Durable parse-failure queue file. Defaults to `./data/parse_failures.jsonl`.
 - `FINANCE_SPREADSHEET_URL`
@@ -74,7 +85,7 @@
   - `docker compose down`
 - Run a one-shot live sync:
   - `finance-sync`
-- Drain Telegram-ready notification messages:
+- Drain queued Telegram notifications manually:
   - `finance-drain-telegram-notifications`
 - Drain parse-failure events and spawn Hermes:
   - `finance-drain-parse-failures`
@@ -93,7 +104,7 @@
 ## Known Limitations
 
 - Google Sheets API has a per-minute quota (60 write/read requests per minute per user). During backfill or heavy load, the worker may hit 429 errors. The recommended mitigation is to avoid backfills and rely on incremental mode.
-- Docker writes `data/` files as root. Host-side drain scripts (e.g., Hermes watchers) may fail with permission denied if the queue files were created by the container. The watcher scripts include a `chown` fix.
+- Docker writes `data/` files as root. Host-side drain scripts (e.g., Hermes watchers or manual queue drains) may fail with permission denied if the queue files were created by the container. The watcher scripts include a `chown` fix.
 - Hermes parse-failure repair runs depend on OpenAI Codex quota availability. If quota is exhausted, the failure events stay queued until the watcher retries on the next minute.
 
 ## Safety Notes

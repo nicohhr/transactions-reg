@@ -7,7 +7,7 @@ from finance_tracker.dedupe import AccountHint, DedupeStore
 from finance_tracker.config import Settings
 from finance_tracker.gmail_client import GmailClient
 from finance_tracker.models import EmailMessage
-from finance_tracker.notifications import TransactionNotificationQueue
+from finance_tracker.notifications import TelegramSender, TransactionNotificationQueue
 from finance_tracker.parse_failures import enqueue_parse_failure
 from finance_tracker.parsers import ParseError, parse_email
 from finance_tracker.sheets import SheetsWriter
@@ -20,6 +20,7 @@ def ingest_messages(
     state: State,
     dedupe: DedupeStore,
     own_accounts: list[AccountHint] | None = None,
+    telegram_sender: TelegramSender | None = None,
     notification_queue: TransactionNotificationQueue | None = None,
     parse_failure_queue_path: Path | None = None,
     settings: Settings | None = None,
@@ -33,8 +34,11 @@ def ingest_messages(
             event = parse_email(message)
             decision, canonical = dedupe.upsert(event, own_accounts=own_accounts)
             inserted = sheets.upsert_transaction(canonical)
-            if inserted and notification_queue is not None:
-                notification_queue.enqueue_new_transaction(canonical, message)
+            if inserted:
+                if telegram_sender is not None:
+                    telegram_sender.send_new_transaction(canonical, message, settings.spreadsheet_url if settings else None)
+                elif notification_queue is not None:
+                    notification_queue.enqueue_new_transaction(canonical, message)
             sheets.link_email(message.gmail_message_id, canonical.canonical_id, decision)
             state.processed_message_ids.append(message.gmail_message_id)
             processed += 1
@@ -55,6 +59,7 @@ def process_notifications(
     state_store: JsonStateStore,
     dedupe: DedupeStore | None = None,
     own_accounts: list[AccountHint] | None = None,
+    telegram_sender: TelegramSender | None = None,
     notification_queue: TransactionNotificationQueue | None = None,
     parse_failure_queue_path: Path | None = None,
     settings: Settings | None = None,
@@ -73,6 +78,7 @@ def process_notifications(
                 state,
                 dedupe,
                 own_accounts=own_accounts,
+                telegram_sender=telegram_sender,
                 notification_queue=notification_queue,
                 parse_failure_queue_path=parse_failure_queue_path,
                 settings=settings,

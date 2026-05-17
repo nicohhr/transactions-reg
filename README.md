@@ -1,6 +1,6 @@
 # Finance Gmail Tracker
 
-Automatically parses bank transaction emails from Gmail and logs them to a Google Sheet. A containerized worker polls for new emails every 30 seconds, extracts transaction data using deterministic parsers, and appends rows to the sheet. New entries trigger a Telegram notification. If a parser fails on an unknown email pattern, the failure is queued and an AI agent is dispatched to fix the parser.
+Automatically parses bank transaction emails from Gmail and logs them to a Google Sheet. A containerized worker polls for new emails every 30 seconds, extracts transaction data using deterministic parsers, and appends rows to the sheet. When a new canonical transaction is inserted, the worker sends a Telegram notification directly. If a parser fails on an unknown email pattern, the failure is queued and an AI agent is dispatched to fix the parser.
 
 ## Supported Banks
 
@@ -14,7 +14,7 @@ Automatically parses bank transaction emails from Gmail and logs them to a Googl
 2. The worker container polls for new labeled emails.
 3. Each email is parsed into a canonical transaction (amount, merchant, date, type).
 4. Parsed transactions are deduped and written to three Google Sheets tabs: `RawEmails`, `Transactions`, and `EmailTransactionLinks`.
-5. On successful insert, a Telegram notification is queued with the spreadsheet link.
+5. On successful insert, the worker sends a Telegram notification with the spreadsheet link.
 6. On parse failure, a repair event is queued — an external watcher spawns [Hermes](https://github.com/NousResearch/hermes-agent) to fix the parser and backfill the failed row.
 
 ## Quick Start
@@ -49,6 +49,8 @@ All config is via env vars. Copy `.env.example` for the full list.
 | `FINANCE_NOTIFICATION_QUEUE_PATH` | no | `./data/telegram_notifications.jsonl` |
 | `FINANCE_PARSE_FAILURE_QUEUE_PATH` | no | `./data/parse_failures.jsonl` |
 | `FINANCE_SPREADSHEET_URL` | no | derived from sheet ID |
+| `TELEGRAM_BOT_TOKEN` / `FINANCE_TELEGRAM_BOT_TOKEN` | no | — |
+| `TELEGRAM_CHAT_ID` / `FINANCE_TELEGRAM_CHAT_ID` | no | — |
 
 Required OAuth scopes: `gmail.modify`, `spreadsheets`.
 
@@ -59,9 +61,13 @@ Required OAuth scopes: `gmail.modify`, `spreadsheets`.
 | `finance-bootstrap` | Create Gmail label and Sheet tabs |
 | `finance-sync` | One-shot sync of labeled emails |
 | `finance-worker-loop --poll-interval-seconds 30` | Long-lived polling worker |
-| `finance-drain-telegram-notifications` | Print queued Telegram messages to stdout |
+| `finance-drain-telegram-notifications` | Manual fallback for queued Telegram notifications |
 | `finance-drain-parse-failures` | Spawn Hermes to fix each failed parse |
 | `finance-backfill ./fixtures ...` | Replay fixture files for testing |
+
+## Operations
+
+CRITICAL: before any `git commit`, update this `README.md` and `AGENTS.md` in the same commit so they reflect the current runtime behavior, environment variables, cron jobs or lack of cron jobs, and operational commands.
 
 ## Recovery
 
