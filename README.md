@@ -1,147 +1,80 @@
 # Finance Gmail Tracker
 
-Python service for parsing Gmail bank transaction emails and syncing canonical transaction rows to Google Sheets.
+Automatically parses bank transaction emails from Gmail and logs them to a Google Sheet. A containerized worker polls for new emails every 30 seconds, extracts transaction data using deterministic parsers, and appends rows to the sheet. New entries trigger a Telegram notification. If a parser fails on an unknown email pattern, the failure is queued and an AI agent is dispatched to fix the parser.
 
-Implemented providers:
-- MACHBANK
-- Tenpo
-- Global66
+## Supported Banks
 
-The default local production path is a labeled-mail sync worker. Pub/Sub push and webhook support remain available as an optional mode, but the containerized runtime does not require a public webhook.
+- MACHBANK (purchases, incoming/outgoing transfers)
+- Tenpo (purchases, transfers)
+- Global66 (transactions)
 
-## Local Production Runtime
+## How It Works
 
-1. Copy `.env.example` to `.env` and set live values.
-2. Bootstrap the sheet and Gmail label.
-3. Start the worker container.
-4. Optionally enable Pub/Sub push/webhook mode if you have a public callback path.
+1. Gmail filters label incoming bank emails with `transactions`.
+2. The worker container polls for new labeled emails.
+3. Each email is parsed into a canonical transaction (amount, merchant, date, type).
+4. Parsed transactions are deduped and written to three Google Sheets tabs: `RawEmails`, `Transactions`, and `EmailTransactionLinks`.
+5. On successful insert, a Telegram notification is queued with the spreadsheet link.
+6. On parse failure, a repair event is queued — an external watcher spawns [Hermes](https://github.com/NousResearch/hermes-agent) to fix the parser and backfill the failed row.
 
-### Bootstrap
-
-`finance-bootstrap` verifies the live Google auth, ensures the Gmail label exists, and creates the sheet tabs if needed.
-
-### Sync
-
-`finance-sync` performs a one-shot labeled-mail sync against Gmail and writes to the live sheet.
-
-### Worker
-
-`finance-worker-loop` is the long-lived background service. In local sync mode, it scans messages with the configured Gmail label and processes unseen mail directly.
-
-When a new canonical transaction row is inserted, the worker writes a durable Telegram notification event to a local JSONL queue. Updates and deduped rows do not enqueue notifications.
-
-When deterministic parsing fails with `ParseError`, the worker writes a durable parse-failure event to a separate local JSONL queue under `data/` by default. That queue can be drained later to spawn Hermes for parser repairs without changing the normal success path.
-
-### Telegram Notifications
-
-`finance-drain-telegram-notifications` drains queued transaction notification events and prints Telegram-ready messages to stdout. It prints nothing when there is nothing to send.
-
-`finance-drain-parse-failures` drains queued parse-failure events and spawns Hermes once per failure event from the repository workdir.
-
-### Optional Push Mode
-
-If you have a valid Pub/Sub setup and callback endpoint, `finance-renew-watch` starts Gmail watch notifications and `finance-webhook` accepts push notifications.
-
-## Setup
+## Quick Start
 
 ```bash
-python -m venv .venv
-. .venv/bin/activate
-pip install -e '.[dev]'
-pytest
-```
-
-For live Google access:
-
-```bash
-pip install -e '.[google,web]'
-```
-
-## Environment Variables
-
-Secrets and deployment settings are read from env vars only.
-
-- `FINANCE_SHEET_ID`
-- `FINANCE_GMAIL_LABEL`, defaults to `transactions`
-- `FINANCE_GMAIL_LABEL_ID`
-- `FINANCE_PUBSUB_TOPIC`
-- `FINANCE_WEBHOOK_SECRET`
-- `FINANCE_STATE_PATH`, defaults to `./data/state.json`
-- `FINANCE_QUEUE_PATH`, defaults to `./data/queue.jsonl`
-- `FINANCE_NOTIFICATION_QUEUE_PATH`, defaults to `./data/telegram_notifications.jsonl`
-- `FINANCE_PARSE_FAILURE_QUEUE_PATH`, defaults to `./data/parse_failures.jsonl`
-- `FINANCE_SPREADSHEET_URL`, optional override; defaults to `https://docs.google.com/spreadsheets/d/<FINANCE_SHEET_ID>/edit`
-- `GOOGLE_OAUTH_CLIENT_ID`
-- `GOOGLE_OAUTH_CLIENT_SECRET`
-- `GOOGLE_OAUTH_TOKEN`
-- `GOOGLE_OAUTH_TOKEN_JSON`, accepted for backward compatibility
-
-Required Google OAuth scopes for live mode:
-
-- Gmail read/modify/watch: `https://www.googleapis.com/auth/gmail.modify`
-- Google Sheets append/update: `https://www.googleapis.com/auth/spreadsheets`
-
-## Commands
-
-- `finance-bootstrap`
-- `finance-sync`
-- `finance-worker-loop --once`
-- `finance-worker-loop --poll-interval-seconds 30`
-- `finance-process-queue`
-- `finance-drain-telegram-notifications`
-- `finance-drain-parse-failures`
-- `finance-renew-watch --dry-run`
-- `finance-webhook --host 127.0.0.1 --port 8080`
-- `finance-backfill ./fixtures --sender 'Tenpo <no-reply@tenpo.cl>' --subject Compra --out ./out`
-
-## Docker
-
-The local background runtime is containerized.
-
-```bash
+cp .env.example .env   # fill in your values
 docker compose up -d worker
 docker compose logs -f worker
 ```
 
-To enable the optional webhook service:
+## Setup
 
 ```bash
-docker compose --profile pubsub up -d webhook
+python -m venv .venv && . .venv/bin/activate
+pip install -e '.[dev,google]'
+pytest
 ```
 
-## Gmail Labeling
+## Environment Variables
 
-The label used for live processing defaults to `transactions`.
+All config is via env vars. Copy `.env.example` for the full list.
 
-- `ensure_transaction_label(client, settings)` returns the configured label ID or creates/finds the label.
-- `label_matching_messages(client, settings, query)` applies the label to matching Gmail messages.
-- `apply_transaction_label(client, message_id, label_id)` wraps Gmail `users.messages.modify`.
+| Variable | Required | Default |
+|----------|----------|---------|
+| `FINANCE_SHEET_ID` | yes | — |
+| `GOOGLE_OAUTH_CLIENT_ID` | yes | — |
+| `GOOGLE_OAUTH_CLIENT_SECRET` | yes | — |
+| `GOOGLE_OAUTH_TOKEN` | yes | — |
+| `FINANCE_GMAIL_LABEL` | no | `transactions` |
+| `FINANCE_STATE_PATH` | no | `./data/state.json` |
+| `FINANCE_QUEUE_PATH` | no | `./data/queue.jsonl` |
+| `FINANCE_NOTIFICATION_QUEUE_PATH` | no | `./data/telegram_notifications.jsonl` |
+| `FINANCE_PARSE_FAILURE_QUEUE_PATH` | no | `./data/parse_failures.jsonl` |
+| `FINANCE_SPREADSHEET_URL` | no | derived from sheet ID |
+
+Required OAuth scopes: `gmail.modify`, `spreadsheets`.
+
+## Commands
+
+| Command | Purpose |
+|---------|---------|
+| `finance-bootstrap` | Create Gmail label and Sheet tabs |
+| `finance-sync` | One-shot sync of labeled emails |
+| `finance-worker-loop --poll-interval-seconds 30` | Long-lived polling worker |
+| `finance-drain-telegram-notifications` | Print queued Telegram messages to stdout |
+| `finance-drain-parse-failures` | Spawn Hermes to fix each failed parse |
+| `finance-backfill ./fixtures ...` | Replay fixture files for testing |
 
 ## Recovery
 
-If sync stops or Gmail history becomes invalid:
-
 1. Stop the worker.
 2. Back up or delete `data/state.json`.
-3. Run `finance-bootstrap`.
-4. Run `finance-sync` once.
-5. Restart `finance-worker-loop` or `docker compose up -d worker`.
+3. Run `finance-bootstrap`, then `finance-sync` once.
+4. Restart with `docker compose up -d worker`.
 
-If a queue batch is interrupted, the worker keeps it in `data/queue.jsonl.processing` and reuses it on the next run. Do not delete that file unless you intentionally want to drop the in-flight notifications.
+Interrupted queue batches are kept as `.processing` files and retried automatically.
 
-Telegram notification batches use `data/telegram_notifications.jsonl.processing` while they are being drained.
+## Adding a Bank
 
-Parse-failure batches use `data/parse_failures.jsonl.processing` while Hermes is being spawned. If a drain is interrupted, rerun `finance-drain-parse-failures`.
-
-The sheet tabs are created automatically when the Google Sheets writer is initialized:
-- `RawEmails`
-- `Transactions`
-- `EmailTransactionLinks`
-
-## Safety
-
-- Never commit Google OAuth secrets, refresh tokens, webhook secrets, or spreadsheet credentials.
-- Use env vars only.
-- Keep `FINANCE_WEBHOOK_SECRET` private.
-- Pub/Sub delivery is at-least-once, so duplicate notifications must be harmless.
-- When Google config is missing, commands should stay in dry-run or no-op mode instead of calling Google APIs.
+1. Create `finance_tracker/parsers/<bank>.py`.
+2. Register it in `finance_tracker/parsers/__init__.py`.
+3. Add fixture emails under `tests/fixtures/` and tests under `tests/`.
+4. Run `pytest`.
