@@ -1,0 +1,8 @@
+Comercio: HORCON DE PIEDRA CARLOS E
+Monto moneda original: $ 2.000 CLP
+Monto CLP: $ 2.000
+Tarjeta: Visa Debito
+Ultimos 4 digitos: 8842
+Nombre en tarjeta: PERSONA EJEMPLO
+Fecha y hora: 16-05-2026 13:44
+Identificador Visa: 386136602699820

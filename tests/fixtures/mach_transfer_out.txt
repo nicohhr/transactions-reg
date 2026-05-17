@@ -1,0 +1,8 @@
+Fecha: 14/05/2026 - 22:00:36
+Nombre destinatario: PERSONA EJEMPLO
+RUT: 12.345.678-9
+Banco destino: TENPO PREPAGO
+Cuenta destino: 1234567890
+Monto: $170.000
+Mensaje: Traspaso propio
+Codigo de confirmacion: 166110429509

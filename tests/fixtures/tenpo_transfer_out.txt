@@ -1,0 +1,9 @@
+Monto transferencia: $ 170.000
+Nombre del destinatario: PERSONA EJEMPLO
+Banco de destino: BANCO DE CHILE/EDWARDS
+Nº cuenta de destino: 99887766
+RUT: 12.345.678-9
+Fecha: 14-05-2026
+Hora: 20:28:01
+Mensaje: Comision Arriendo 814
+Codigo de transferencia: 000075117276

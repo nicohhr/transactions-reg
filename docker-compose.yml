@@ -1,0 +1,22 @@
+services:
+  worker:
+    build: .
+    command: ["finance-worker-loop", "--poll-interval-seconds", "30"]
+    env_file:
+      - .env
+    restart: unless-stopped
+    volumes:
+      - ./data:/app/data
+
+  webhook:
+    profiles:
+      - pubsub
+    build: .
+    command: ["finance-webhook", "--host", "0.0.0.0", "--port", "8080"]
+    env_file:
+      - .env
+    ports:
+      - "8080:8080"
+    restart: unless-stopped
+    volumes:
+      - ./data:/app/data

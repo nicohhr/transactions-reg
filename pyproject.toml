@@ -1,0 +1,36 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "finance-gmail-tracker"
+version = "0.1.0"
+description = "Gmail bank transaction email parser and Google Sheets sync skeleton"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0"]
+google = ["google-api-python-client>=2.120", "google-auth>=2.28", "google-auth-oauthlib>=1.2"]
+web = ["flask>=3.0"]
+
+[project.scripts]
+finance-bootstrap = "finance_tracker.cli.bootstrap:main"
+finance-backfill = "finance_tracker.cli.backfill:main"
+finance-renew-watch = "finance_tracker.cli.renew_watch:main"
+finance-process-queue = "finance_tracker.cli.process_queue:main"
+finance-drain-telegram-notifications = "finance_tracker.cli.drain_telegram_notifications:main"
+finance-drain-parse-failures = "finance_tracker.cli.drain_parse_failures:main"
+finance-sync = "finance_tracker.cli.sync:main"
+finance-worker-loop = "finance_tracker.cli.worker_loop:main"
+finance-runner = "finance_tracker.cli.worker_loop:main"
+finance-test-parse = "finance_tracker.cli.test_parse_message:main"
+finance-webhook = "finance_tracker.cli.webhook:main"
+
+[tool.setuptools.packages.find]
+include = ["finance_tracker*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

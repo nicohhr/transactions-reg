@@ -1,0 +1,17 @@
+.venv/
+__pycache__/
+*.pyc
+.env
+.finance_state/
+.pytest_cache/
+.coverage
+htmlcov/
+.container-home/
+.cache/
+.local/
+.npm/
+.config/opencode/
+*.egg-info/
+data/
+.hermes_tmp/
+out/

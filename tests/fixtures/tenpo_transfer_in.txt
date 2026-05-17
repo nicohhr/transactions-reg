@@ -1,0 +1,8 @@
+Monto transferencia: $ 170.000
+Nombre del remitente: PERSONA EJEMPLO
+Banco de origen: MACHBANK
+RUT: 12.345.678-9
+Fecha: 14-05-2026
+Hora: 22:01:20
+Mensaje: Traspaso propio
+Codigo de transferencia: IN000075117276

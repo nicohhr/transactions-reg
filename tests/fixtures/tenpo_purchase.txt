@@ -1,0 +1,6 @@
+Monto transaccion: $57.502
+Comercio: AliExpress
+Fecha: 15-05-2026
+Hora: 11:35:34
+Codigo de transaccion: P20260515153534413
+Producto: tarjeta Tenpo Prepago

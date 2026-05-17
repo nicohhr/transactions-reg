@@ -1,0 +1,104 @@
+# Finance Gmail Tracker
+
+## Architecture
+
+- The worker is the production path for local use.
+- In the default local runtime, the worker polls Gmail for messages with the configured label, parses unseen messages, dedupes them, and writes raw rows plus canonical transaction rows to Google Sheets.
+- Pub/Sub push support is optional. When configured, the webhook only authenticates the push request, decodes the payload, and writes it to `FINANCE_QUEUE_PATH`.
+- The queue is durable JSONL on disk. Duplicate or out-of-order notifications must remain harmless.
+- Interrupted queue batches are held in `FINANCE_QUEUE_PATH.processing` and retried automatically on the next worker run.
+- Deterministic parser failures are written to `FINANCE_PARSE_FAILURE_QUEUE_PATH` as durable JSONL events. Draining that queue spawns Hermes from the repository workdir, one event at a time.
+- Google API access is optional. If OAuth env vars are absent, commands stay in dry-run/no-op mode and do not call Google APIs.
+- The Gmail label defaults to `transactions`.
+
+## Current Runtime State
+
+- **Mode**: incremental-only (no backfill). The state file was seeded so all currently labeled emails are treated as pre-existing; only future labeled emails are processed.
+- **Polling frequency**: 30 seconds (`finance-worker-loop --poll-interval-seconds 30`).
+- **Telegram notifications**: a watcher cron job drains `data/telegram_notifications.jsonl` every minute and sends new-transaction messages to the Telegram home channel.
+- **Parse-failure repairs**: a watcher cron job drains `data/parse_failures.jsonl` every minute and spawns Hermes for each failure event. Hermes is configured to use Codex gpt-5.4-mini for code changes and plan execution.
+
+## Runtime Modes
+
+- Local production sync mode:
+  - `finance-bootstrap` ensures the Gmail label exists and the Sheets tabs are created.
+  - `finance-sync` performs a one-shot labeled-mail sync against the live sheet.
+  - `finance-worker-loop` runs the long-lived local background service.
+  - `docker compose up -d worker` starts the production-local worker container.
+- Optional Pub/Sub mode:
+  - `finance-renew-watch` starts or renews Gmail watch notifications for the label and Pub/Sub topic.
+  - `finance-webhook` receives authenticated Pub/Sub push requests and enqueues them.
+  - `finance-process-queue` drains queued notifications and processes them.
+  - `docker compose --profile pubsub up -d webhook` starts the optional webhook container.
+- Parser recovery mode:
+  - `finance-drain-parse-failures` drains parser failure events and spawns Hermes for each event.
+- Dry-run mode:
+  - If Google OAuth vars or `FINANCE_SHEET_ID` are missing, commands avoid Google APIs and either no-op or write to local dry-run files.
+
+## Environment Variables
+
+- `FINANCE_SHEET_ID`
+  - Target Google Sheet ID for live sync.
+- `FINANCE_GMAIL_LABEL`
+  - Gmail label to sync. Defaults to `transactions`.
+- `FINANCE_GMAIL_LABEL_ID`
+  - Optional pre-existing label ID. If absent, the label is created or looked up by name.
+- `FINANCE_PUBSUB_TOPIC`
+  - Optional Pub/Sub topic resource name for Gmail watch notifications.
+- `FINANCE_WEBHOOK_SECRET`
+  - Shared secret required by the webhook receiver.
+- `FINANCE_STATE_PATH`
+  - Persistent state file. Defaults to `./data/state.json`.
+- `FINANCE_QUEUE_PATH`
+  - Durable queue file. Defaults to `./data/queue.jsonl`.
+- `FINANCE_NOTIFICATION_QUEUE_PATH`
+  - Durable Telegram notification queue file. Defaults to `./data/telegram_notifications.jsonl`.
+- `FINANCE_PARSE_FAILURE_QUEUE_PATH`
+  - Durable parse-failure queue file. Defaults to `./data/parse_failures.jsonl`.
+- `FINANCE_SPREADSHEET_URL`
+  - Optional spreadsheet URL override for notification messages. Defaults to `https://docs.google.com/spreadsheets/d/<FINANCE_SHEET_ID>/edit`.
+- `GOOGLE_OAUTH_CLIENT_ID`
+- `GOOGLE_OAUTH_CLIENT_SECRET`
+- `GOOGLE_OAUTH_TOKEN`
+  - JSON OAuth token payload. `GOOGLE_OAUTH_TOKEN_JSON` is also accepted for backward compatibility.
+
+## Operations
+
+- Start the local background worker:
+  - `docker compose up -d worker`
+- Tail logs:
+  - `docker compose logs -f worker`
+- Stop the local runtime:
+  - `docker compose stop`
+- Remove containers and network:
+  - `docker compose down`
+- Run a one-shot live sync:
+  - `finance-sync`
+- Drain Telegram-ready notification messages:
+  - `finance-drain-telegram-notifications`
+- Drain parse-failure events and spawn Hermes:
+  - `finance-drain-parse-failures`
+- Initialize or repair the live sheet and label:
+  - `finance-bootstrap`
+
+## Recovery Steps
+
+- If the worker stops processing new mail, check `data/state.json` first.
+- If Gmail history becomes invalid or the state file is corrupt, stop the worker, back up the current `data/state.json`, delete it, run `finance-bootstrap`, then run `finance-sync` once before restarting the worker.
+- If the webhook queue looks stuck, inspect `data/queue.jsonl` and replay or remove only after confirming the worker is healthy.
+- If the sheet tabs are missing, rerun `finance-bootstrap`; `GoogleSheetsWriter` will create `RawEmails`, `Transactions`, and `EmailTransactionLinks`.
+- If parser failures are queued, run `finance-drain-parse-failures`; interrupted drains leave `data/parse_failures.jsonl.processing` in place for the next run.
+- If Pub/Sub delivery is enabled, remember it is at-least-once. Duplicate notifications must be safe and should not require manual intervention.
+
+## Known Limitations
+
+- Google Sheets API has a per-minute quota (60 write/read requests per minute per user). During backfill or heavy load, the worker may hit 429 errors. The recommended mitigation is to avoid backfills and rely on incremental mode.
+- Docker writes `data/` files as root. Host-side drain scripts (e.g., Hermes watchers) may fail with permission denied if the queue files were created by the container. The watcher scripts include a `chown` fix.
+- Hermes parse-failure repair runs depend on OpenAI Codex quota availability. If quota is exhausted, the failure events stay queued until the watcher retries on the next minute.
+
+## Safety Notes
+
+- Never commit Google OAuth secrets, refresh tokens, webhook secrets, or spreadsheet credentials.
+- Keep secrets in env vars only.
+- Do not turn on the webhook profile unless the public callback path and `FINANCE_WEBHOOK_SECRET` are both configured correctly.
+- When Google config is missing, commands should stay in dry-run or no-op mode instead of calling Google APIs.

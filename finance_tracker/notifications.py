@@ -1,0 +1,67 @@
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from finance_tracker.models import CanonicalTransaction, EmailMessage
+from finance_tracker.state import JsonlQueue
+
+
+@dataclass(frozen=True)
+class TransactionNotificationQueue:
+    path: Path
+    spreadsheet_url: str | None
+
+    def enqueue_new_transaction(self, transaction: CanonicalTransaction, message: EmailMessage) -> None:
+        JsonlQueue(self.path).enqueue(transaction_notification_event(transaction, message, self.spreadsheet_url))
+
+
+def transaction_notification_event(
+    transaction: CanonicalTransaction,
+    message: EmailMessage,
+    spreadsheet_url: str | None,
+) -> dict[str, Any]:
+    primary = transaction.primary
+    return {
+        "event_type": "new_transaction",
+        "emitted_at": datetime.now(timezone.utc).isoformat(),
+        "canonical_id": transaction.canonical_id,
+        "gmail_message_id": message.gmail_message_id,
+        "provider": str(primary.provider),
+        "transaction_type": str(primary.transaction_type),
+        "cashflow_effect": str(transaction.cashflow_effect),
+        "transaction_at": primary.transaction_at.isoformat() if primary.transaction_at else None,
+        "amount": primary.amount,
+        "currency": primary.currency,
+        "merchant": primary.merchant,
+        "counterparty_name": primary.counterparty_name,
+        "status": str(primary.status),
+        "needs_review": bool(transaction.needs_review or primary.needs_review),
+        "spreadsheet_url": spreadsheet_url,
+    }
+
+
+def format_telegram_message(event: dict[str, Any]) -> str:
+    party = event.get("merchant") or event.get("counterparty_name") or "Unknown counterparty"
+    amount = _format_amount(event.get("amount"), event.get("currency"))
+    when = event.get("transaction_at") or "unknown time"
+    review = "\nNeeds review: yes" if event.get("needs_review") else ""
+    link = event.get("spreadsheet_url") or ""
+    lines = [
+        f"New transaction: {amount}",
+        f"Where: {party}",
+        f"When: {when}",
+        f"Type: {event.get('cashflow_effect') or event.get('transaction_type') or 'unknown'}",
+        f"ID: {event.get('canonical_id') or 'unknown'}",
+    ]
+    if link:
+        lines.append(f"Sheet: {link}")
+    return "\n".join(lines) + review
+
+
+def _format_amount(amount: Any, currency: Any) -> str:
+    if amount is None or amount == "":
+        return f"unknown {currency or ''}".strip()
+    return f"{currency or ''} {amount}".strip()

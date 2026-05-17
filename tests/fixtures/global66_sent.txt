@@ -1,0 +1,7 @@
+Transaccion Nº 12115084
+Monto: 1510 BRL
+Banco de destino: Banco BCI / MACHBANK
+Cuenta de destino: 000123456
+Destinatario: PERSONA EJEMPLO
+RUT destinatario: 12.345.678-9
+Comentario: Envio familiar

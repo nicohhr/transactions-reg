@@ -1,0 +1,192 @@
+from __future__ import annotations
+
+from dataclasses import asdict
+from datetime import datetime
+import json
+from typing import Any, Callable
+
+from finance_tracker.models import CanonicalTransaction, EmailMessage
+
+
+GOOGLE_EXTRA_MESSAGE = 'Google API libraries are not installed. Install this package with extras "[google]".'
+MANUAL_TRANSACTION_COLUMNS = {"category", "subcategory", "notes"}
+REQUIRED_TABS = ("RawEmails", "Transactions", "EmailTransactionLinks")
+
+
+class GoogleSheetsWriter:
+    """Sheets API implementation of the SheetsWriter protocol."""
+
+    def __init__(
+        self,
+        sheet_id: str,
+        credentials: Any | None = None,
+        service: Any | None = None,
+        service_builder: Callable[..., Any] | None = None,
+    ) -> None:
+        self.sheet_id = sheet_id
+        self._service = service if service is not None else self._build_service(credentials, service_builder)
+        self._ensure_tabs()
+
+    def append_raw_email(self, message: EmailMessage, parse_status: str, error: str | None = None) -> None:
+        row = asdict(message)
+        row["received_at"] = _format_value(message.received_at)
+        row["parse_status"] = parse_status
+        row["error"] = error or ""
+        self._append_dict("RawEmails", row)
+
+    def upsert_transaction(self, transaction: CanonicalTransaction) -> bool:
+        row = _transaction_row(transaction)
+        values = self._get_values("Transactions!A:ZZ")
+        headers = values[0] if values else []
+
+        if not headers:
+            headers = list(row)
+            self._update_values("Transactions!A1", [headers])
+            self._append_values("Transactions!A1", [[row.get(header, "") for header in headers]])
+            return True
+
+        canonical_index = headers.index("canonical_id") if "canonical_id" in headers else None
+        matching_row_number: int | None = None
+        existing_row: dict[str, Any] = {}
+        if canonical_index is not None:
+            for offset, values_row in enumerate(values[1:], start=2):
+                if len(values_row) > canonical_index and values_row[canonical_index] == transaction.canonical_id:
+                    matching_row_number = offset
+                    existing_row = _row_dict(headers, values_row)
+                    break
+
+        headers = self._extend_headers("Transactions", headers, row)
+        if matching_row_number is None:
+            self._append_values("Transactions!A1", [[row.get(header, "") for header in headers]])
+            return True
+
+        merged = existing_row | row
+        for column in MANUAL_TRANSACTION_COLUMNS:
+            if column in existing_row:
+                merged[column] = existing_row[column]
+        end_column = _column_name(len(headers))
+        self._update_values(f"Transactions!A{matching_row_number}:{end_column}{matching_row_number}", [[merged.get(header, "") for header in headers]])
+        return False
+
+    def link_email(self, gmail_message_id: str, canonical_id: str, relationship: str) -> None:
+        self._append_dict(
+            "EmailTransactionLinks",
+            {"gmail_message_id": gmail_message_id, "canonical_id": canonical_id, "relationship": relationship},
+        )
+
+    def _build_service(self, credentials: Any | None, service_builder: Callable[..., Any] | None) -> Any:
+        if service_builder is None:
+            try:
+                from googleapiclient.discovery import build
+            except ImportError as exc:
+                raise RuntimeError(GOOGLE_EXTRA_MESSAGE) from exc
+            service_builder = build
+        return service_builder("sheets", "v4", credentials=credentials)
+
+    def _ensure_tabs(self) -> None:
+        existing_tabs = set(self._existing_tab_titles())
+        missing_tabs = [tab for tab in REQUIRED_TABS if tab not in existing_tabs]
+        if not missing_tabs:
+            return
+        body = {"requests": [{"addSheet": {"properties": {"title": tab}}} for tab in missing_tabs]}
+        self._service.spreadsheets().batchUpdate(spreadsheetId=self.sheet_id, body=body).execute()
+
+    def _existing_tab_titles(self) -> list[str]:
+        response = self._service.spreadsheets().get(spreadsheetId=self.sheet_id, fields="sheets.properties.title").execute()
+        sheets = response.get("sheets", [])
+        titles: list[str] = []
+        for sheet in sheets:
+            properties = sheet.get("properties") or {}
+            title = properties.get("title")
+            if title:
+                titles.append(title)
+        return titles
+
+    def _append_dict(self, tab: str, row: dict[str, Any]) -> None:
+        values = self._get_values(f"{tab}!1:1")
+        headers = values[0] if values else []
+        if not headers:
+            headers = list(row)
+            self._update_values(f"{tab}!A1", [headers])
+        else:
+            headers = self._extend_headers(tab, headers, row)
+        self._append_values(f"{tab}!A1", [[_format_value(row.get(header, "")) for header in headers]])
+
+    def _extend_headers(self, tab: str, headers: list[str], row: dict[str, Any]) -> list[str]:
+        return _extend_headers(tab, headers, row, self._update_values)
+
+    def _values(self) -> Any:
+        return self._service.spreadsheets().values()
+
+    def _get_values(self, range_name: str) -> list[list[Any]]:
+        response = self._values().get(spreadsheetId=self.sheet_id, range=range_name).execute()
+        return response.get("values", [])
+
+    def _append_values(self, range_name: str, values: list[list[Any]]) -> None:
+        self._values().append(
+            spreadsheetId=self.sheet_id,
+            range=range_name,
+            valueInputOption="USER_ENTERED",
+            insertDataOption="INSERT_ROWS",
+            body={"values": values},
+        ).execute()
+
+    def _update_values(self, range_name: str, values: list[list[Any]]) -> None:
+        self._values().update(
+            spreadsheetId=self.sheet_id,
+            range=range_name,
+            valueInputOption="USER_ENTERED",
+            body={"values": values},
+        ).execute()
+
+
+def _transaction_row(transaction: CanonicalTransaction) -> dict[str, Any]:
+    primary = transaction.primary
+    row = primary.to_dict()
+    row["canonical_id"] = transaction.canonical_id
+    row["dedupe_key"] = transaction.dedupe_key
+    row["cashflow_effect"] = str(transaction.cashflow_effect)
+    row["transfer_group_id"] = transaction.transfer_group_id or ""
+    row["needs_review"] = str(transaction.needs_review or primary.needs_review)
+    row["created_at"] = _format_value(transaction.created_at)
+    row["updated_at"] = _format_value(transaction.updated_at)
+    return {key: _format_value(value) for key, value in row.items()}
+
+
+def _format_value(value: Any) -> Any:
+    if value is None:
+        return ""
+    if isinstance(value, datetime):
+        return value.isoformat()
+    if isinstance(value, dict):
+        return json.dumps(value, sort_keys=True)
+    if isinstance(value, (list, tuple)):
+        return json.dumps(value, sort_keys=True)
+    return str(value) if isinstance(value, bool) else value
+
+
+def _row_dict(headers: list[str], values_row: list[Any]) -> dict[str, Any]:
+    return {header: values_row[index] if index < len(values_row) else "" for index, header in enumerate(headers)}
+
+
+def _extend_headers(
+    tab: str,
+    headers: list[str],
+    row: dict[str, Any],
+    update_values: Callable[[str, list[list[Any]]], None] | None = None,
+) -> list[str]:
+    missing = [key for key in row if key not in headers]
+    if not missing:
+        return headers
+    extended = headers + missing
+    if update_values is not None:
+        update_values(f"{tab}!A1", [extended])
+    return extended
+
+
+def _column_name(index: int) -> str:
+    name = ""
+    while index:
+        index, remainder = divmod(index - 1, 26)
+        name = chr(65 + remainder) + name
+    return name
