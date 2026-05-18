@@ -25,7 +25,7 @@
 - **Polling frequency**: 30 seconds (`finance-worker-loop --poll-interval-seconds 30`).
 - **Docker Compose env loading**: services load repo-local `.env` for integration settings and `/home/nico/.hermes/.env` for Hermes-managed Google Workspace OAuth credentials. Keep Google OAuth secrets out of the repository.
 - **Telegram notifications**: the worker sends new-transaction messages directly when it inserts a new canonical transaction. No scheduled Hermes or cron watcher is required.
-- **Parse-failure repairs**: a watcher cron job drains `data/parse_failures.jsonl` every minute and spawns Hermes for each failure event. Hermes is configured to use Codex gpt-5.4-mini for code changes and plan execution.
+- **Parse-failure repairs**: parser failures are written to `data/parse_failures.jsonl` and can be drained with `finance-drain-parse-failures` to spawn Hermes for each failure event. (If you run a cron watcher externally, document it alongside your ops tooling.)
 
 ## Runtime Modes
 

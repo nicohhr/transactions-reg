@@ -1,6 +1,6 @@
 # Finance Gmail Tracker
 
-Automatically parses bank transaction emails from Gmail and logs them to a Google Sheet. A containerized worker polls for new emails every 30 seconds, extracts transaction data using deterministic parsers, and appends rows to the canonical `Transactions` tab. When a transaction has `transaction_at`, the writer also creates or refreshes an on-demand monthly view tab named `Transactions MM-YYYY` using the spreadsheet locale's formula separator. When a new canonical transaction is inserted, the worker sends a Telegram notification directly. If a parser fails on an unknown email pattern, the failure is queued and an AI agent is dispatched to fix the parser.
+Automatically parses bank transaction emails from Gmail and logs them to a Google Sheet. A containerized worker polls for new emails every 30 seconds, extracts transaction data using deterministic parsers, and appends rows to the canonical `Transactions` tab. When a transaction has `transaction_at`, the writer also creates or refreshes an on-demand monthly view tab named `Transactions MM-YYYY` using the spreadsheet locale's formula separator. When a new canonical transaction is inserted, the worker sends a Telegram notification directly. If a parser fails on an unknown email pattern, the failure is queued for later repair (typically via Hermes).
 
 ## Supported Banks
 
@@ -16,7 +16,7 @@ Automatically parses bank transaction emails from Gmail and logs them to a Googl
 4. Parsed transactions are deduped and written to three canonical Google Sheets tabs: `RawEmails`, `Transactions`, and `EmailTransactionLinks`.
 5. If a transaction has `transaction_at`, the writer creates or refreshes a monthly view tab named `Transactions MM-YYYY`; pt_BR spreadsheets receive semicolon-separated formulas and en_US spreadsheets receive comma-separated formulas.
 6. On successful insert, the worker sends a Telegram notification with the spreadsheet link.
-7. On parse failure, a repair event is queued — an external watcher spawns [Hermes](https://github.com/NousResearch/hermes-agent) to fix the parser and backfill the failed row.
+7. On parse failure, a repair event is queued; you can run [Hermes](https://github.com/NousResearch/hermes-agent) via `finance-drain-parse-failures` to fix the parser and backfill the failed row.
 
 ## Quick Start
 
@@ -40,12 +40,14 @@ All config is via env vars. Copy `.env.example` for the full list.
 
 When started with Docker Compose from this repository, the worker reads non-secret integration settings from the repo-local `.env` and Google Workspace OAuth credentials from `/home/nico/.hermes/.env`. Do not copy `GOOGLE_OAUTH_CLIENT_ID`, `GOOGLE_OAUTH_CLIENT_SECRET`, or `GOOGLE_OAUTH_TOKEN` into this repository.
 
+Note: Google OAuth env vars are required only for live Google mode (writing to the real Sheet / reading from Gmail). If they are missing, commands should stay in dry-run/no-op mode.
+
 | Variable | Required | Default |
 |----------|----------|---------|
 | `FINANCE_SHEET_ID` | yes | — |
-| `GOOGLE_OAUTH_CLIENT_ID` | yes | — |
-| `GOOGLE_OAUTH_CLIENT_SECRET` | yes | — |
-| `GOOGLE_OAUTH_TOKEN` | yes | — |
+| `GOOGLE_OAUTH_CLIENT_ID` | live only | — |
+| `GOOGLE_OAUTH_CLIENT_SECRET` | live only | — |
+| `GOOGLE_OAUTH_TOKEN` | live only | — |
 | `FINANCE_GMAIL_LABEL` | no | `transactions` |
 | `FINANCE_STATE_PATH` | no | `./data/state.json` |
 | `FINANCE_QUEUE_PATH` | no | `./data/queue.jsonl` |
