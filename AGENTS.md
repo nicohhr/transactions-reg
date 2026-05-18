@@ -10,6 +10,7 @@
 
 - The worker is the production path for local use.
 - In the default local runtime, the worker polls Gmail for messages with the configured label, parses unseen messages, dedupes them, and writes raw rows plus canonical transaction rows to Google Sheets.
+- Canonical writes only go to `Transactions`; monthly tabs named `Transactions MM-YYYY` are on-demand views that are refreshed when a transaction has `transaction_at`.
 - Pub/Sub push support is optional. When configured, the webhook only authenticates the push request, decodes the payload, and writes it to `FINANCE_QUEUE_PATH`.
 - The queue is durable JSONL on disk. Duplicate or out-of-order notifications must remain harmless.
 - Interrupted queue batches are held in `FINANCE_QUEUE_PATH.processing` and retried automatically on the next worker run.
@@ -28,7 +29,7 @@
 ## Runtime Modes
 
 - Local production sync mode:
-  - `finance-bootstrap` ensures the Gmail label exists and the Sheets tabs are created.
+  - `finance-bootstrap` ensures the Gmail label exists and the canonical Sheets tabs are created.
   - `finance-sync` performs a one-shot labeled-mail sync against the live sheet.
   - `finance-worker-loop` runs the long-lived local background service.
   - `docker compose up -d worker` starts the production-local worker container.
@@ -97,7 +98,7 @@
 - If the worker stops processing new mail, check `data/state.json` first.
 - If Gmail history becomes invalid or the state file is corrupt, stop the worker, back up the current `data/state.json`, delete it, run `finance-bootstrap`, then run `finance-sync` once before restarting the worker.
 - If the webhook queue looks stuck, inspect `data/queue.jsonl` and replay or remove only after confirming the worker is healthy.
-- If the sheet tabs are missing, rerun `finance-bootstrap`; `GoogleSheetsWriter` will create `RawEmails`, `Transactions`, and `EmailTransactionLinks`.
+- If the sheet tabs are missing, rerun `finance-bootstrap`; `GoogleSheetsWriter` will create `RawEmails`, `Transactions`, and `EmailTransactionLinks`. Monthly `Transactions MM-YYYY` tabs are created later on demand during transaction upserts.
 - If parser failures are queued, run `finance-drain-parse-failures`; interrupted drains leave `data/parse_failures.jsonl.processing` in place for the next run.
 - If Pub/Sub delivery is enabled, remember it is at-least-once. Duplicate notifications must be safe and should not require manual intervention.
 

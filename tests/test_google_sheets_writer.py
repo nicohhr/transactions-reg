@@ -141,6 +141,37 @@ def test_upsert_transaction_appends_when_canonical_id_is_new() -> None:
     assert service.values_resource.tabs["Transactions"][1][0] == "txn_2"
 
 
+def test_upsert_transaction_creates_monthly_view_on_demand() -> None:
+    tabs = {"Transactions": [["canonical_id", "merchant", "transaction_at"]]}
+    service = FakeSheetsService(tabs)
+    writer = GoogleSheetsWriter("sheet-id", service=service)
+
+    inserted = writer.upsert_transaction(transaction())
+
+    assert inserted is True
+    assert service.spreadsheet_tabs.count("Transactions 01-2026") == 1
+    assert service.values_resource.tabs["Transactions 01-2026"][0][0] == (
+        '=IFERROR(FILTER(Transactions!A2:ZZ,'
+        'REGEXMATCH(TO_TEXT(INDEX(Transactions!A2:ZZ,,MATCH("transaction_at",Transactions!1:1,0))), "^2026-01-")),'
+        '"")'
+    )
+
+
+def test_ensure_monthly_tab_is_idempotent() -> None:
+    service = FakeSheetsService({"Transactions": [["canonical_id", "merchant", "transaction_at"]]})
+    writer = GoogleSheetsWriter("sheet-id", service=service)
+    transaction_at = transaction().primary.transaction_at
+
+    writer.ensure_monthly_tab(transaction_at)
+    writer.ensure_monthly_tab(transaction_at)
+
+    assert service.spreadsheet_tabs.count("Transactions 01-2026") == 1
+    assert service.values_resource.tabs["Transactions 01-2026"][0][0].startswith("=IFERROR(FILTER(")
+
+    monthly_updates = [r for (r, _vals) in service.values_resource.updates if r == "Transactions 01-2026!A1"]
+    assert len(monthly_updates) == 1
+
+
 def test_init_creates_missing_tabs() -> None:
     service = FakeSheetsService({})
 

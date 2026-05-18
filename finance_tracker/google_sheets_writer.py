@@ -11,6 +11,7 @@ from finance_tracker.models import CanonicalTransaction, EmailMessage
 GOOGLE_EXTRA_MESSAGE = 'Google API libraries are not installed. Install this package with extras "[google]".'
 MANUAL_TRANSACTION_COLUMNS = {"category", "subcategory", "notes"}
 REQUIRED_TABS = ("RawEmails", "Transactions", "EmailTransactionLinks")
+MONTHLY_TAB_PREFIX = "Transactions "
 
 
 class GoogleSheetsWriter:
@@ -43,6 +44,8 @@ class GoogleSheetsWriter:
             headers = list(row)
             self._update_values("Transactions!A1", [headers])
             self._append_values("Transactions!A1", [[row.get(header, "") for header in headers]])
+            if transaction.primary.transaction_at is not None:
+                self.ensure_monthly_tab(transaction.primary.transaction_at)
             return True
 
         canonical_index = headers.index("canonical_id") if "canonical_id" in headers else None
@@ -58,6 +61,8 @@ class GoogleSheetsWriter:
         headers = self._extend_headers("Transactions", headers, row)
         if matching_row_number is None:
             self._append_values("Transactions!A1", [[row.get(header, "") for header in headers]])
+            if transaction.primary.transaction_at is not None:
+                self.ensure_monthly_tab(transaction.primary.transaction_at)
             return True
 
         merged = existing_row | row
@@ -66,6 +71,8 @@ class GoogleSheetsWriter:
                 merged[column] = existing_row[column]
         end_column = _column_name(len(headers))
         self._update_values(f"Transactions!A{matching_row_number}:{end_column}{matching_row_number}", [[merged.get(header, "") for header in headers]])
+        if transaction.primary.transaction_at is not None:
+            self.ensure_monthly_tab(transaction.primary.transaction_at)
         return False
 
     def link_email(self, gmail_message_id: str, canonical_id: str, relationship: str) -> None:
@@ -73,6 +80,22 @@ class GoogleSheetsWriter:
             "EmailTransactionLinks",
             {"gmail_message_id": gmail_message_id, "canonical_id": canonical_id, "relationship": relationship},
         )
+
+    def ensure_monthly_tab(self, transaction_at: datetime) -> str:
+        month_key = _month_key(transaction_at)
+        tab_title = f"{MONTHLY_TAB_PREFIX}{month_key}"
+        existing_tabs = set(self._existing_tab_titles())
+        if tab_title not in existing_tabs:
+            body = {"requests": [{"addSheet": {"properties": {"title": tab_title}}}]}
+            self._service.spreadsheets().batchUpdate(spreadsheetId=self.sheet_id, body=body).execute()
+
+        desired_formula = _monthly_tab_formula(month_key)
+        existing = self._get_values(f"{tab_title}!A1")
+        existing_formula = existing[0][0] if existing and existing[0] else None
+        if existing_formula != desired_formula:
+            self._update_values(f"{tab_title}!A1", [[desired_formula]])
+
+        return tab_title
 
     def _build_service(self, credentials: Any | None, service_builder: Callable[..., Any] | None) -> Any:
         if service_builder is None:
@@ -190,3 +213,21 @@ def _column_name(index: int) -> str:
         index, remainder = divmod(index - 1, 26)
         name = chr(65 + remainder) + name
     return name
+
+
+def _month_key(transaction_at: datetime) -> str:
+    return transaction_at.strftime("%m-%Y")
+
+
+def _monthly_tab_formula(month_key: str) -> str:
+    month, year = month_key.split("-")
+    iso_prefix = f"{year}-{month}"
+    return (
+        '=IFERROR('
+        'FILTER('
+        'Transactions!A2:ZZ,'
+        f'REGEXMATCH(TO_TEXT(INDEX(Transactions!A2:ZZ,,MATCH("transaction_at",Transactions!1:1,0))), "^{iso_prefix}-")'
+        '),'
+        '""'
+        ')'
+    )
