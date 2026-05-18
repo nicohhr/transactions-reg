@@ -168,8 +168,7 @@ def test_ensure_monthly_tab_uses_semicolon_formula_for_pt_br_locale() -> None:
 
     assert service.values_resource.tabs["Transactions 01-2026"][0][0] == (
         '=IFERROR(FILTER(Transactions!A2:ZZ;'
-        'REGEXMATCH(TO_TEXT(INDEX(Transactions!A2:ZZ;;MATCH("transaction_at";Transactions!1:1;0))); "^2026-01-"));'
-        '"")'
+        'REGEXMATCH(TO_TEXT(INDEX(Transactions!A2:ZZ;;MATCH("transaction_at";Transactions!1:1;0))); "^2026-01-"));"")'
     )
 
 
