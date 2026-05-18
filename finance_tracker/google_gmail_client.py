@@ -25,9 +25,12 @@ class GoogleGmailClient:
         self._service = service if service is not None else self._build_service(credentials, service_builder)
 
     def list_messages(self, query: str | None = None, after: str | None = None, before: str | None = None) -> list[EmailMessage]:
+        return [self.get_message(message_id) for message_id in self.list_message_ids(query=query, after=after, before=before)]
+
+    def list_message_ids(self, query: str | None = None, after: str | None = None, before: str | None = None) -> list[str]:
         query_parts = [part for part in [query, f"after:{after}" if after else None, f"before:{before}" if before else None] if part]
         gmail_query = " ".join(query_parts) or None
-        messages: list[EmailMessage] = []
+        message_ids: list[str] = []
         page_token: str | None = None
 
         while True:
@@ -39,10 +42,10 @@ class GoogleGmailClient:
             request = self._users().messages().list(**kwargs)
             response = request.execute()
             for item in response.get("messages", []):
-                messages.append(self._get_message(item["id"]))
+                message_ids.append(item["id"])
             page_token = response.get("nextPageToken")
             if not page_token:
-                return messages
+                return message_ids
 
     def history_since(self, history_id: str) -> tuple[str, list[EmailMessage]]:
         message_ids: list[str] = []
@@ -67,7 +70,7 @@ class GoogleGmailClient:
             if not page_token:
                 break
 
-        return latest_history_id, [self._get_message(message_id) for message_id in message_ids]
+        return latest_history_id, [self.get_message(message_id) for message_id in message_ids]
 
     def watch(self, label_id: str, topic: str) -> dict[str, str]:
         body = {"labelIds": [label_id], "topicName": topic}
@@ -99,7 +102,7 @@ class GoogleGmailClient:
     def _users(self) -> Any:
         return self._service.users()
 
-    def _get_message(self, message_id: str) -> EmailMessage:
+    def get_message(self, message_id: str) -> EmailMessage:
         payload = self._users().messages().get(userId=self.user_id, id=message_id, format="full").execute()
         return _email_message_from_gmail(payload)
 

@@ -9,7 +9,7 @@
 ## Architecture
 
 - The worker is the production path for local use.
-- In the default local runtime, the worker polls Gmail for messages with the configured label, parses unseen messages, dedupes them, and writes raw rows plus canonical transaction rows to Google Sheets.
+- In the default local runtime, the worker polls Gmail for message IDs with the configured label, fetches full message bodies only for IDs not already present in `data/state.json`, parses unseen messages, dedupes them, and writes raw rows plus canonical transaction rows to Google Sheets.
 - Canonical writes only go to `Transactions`; monthly tabs named `Transactions MM-YYYY` are on-demand views that are refreshed when a transaction has `transaction_at`, using the spreadsheet locale's formula argument separator.
 - Pub/Sub push support is optional. When configured, the webhook only authenticates the push request, decodes the payload, and writes it to `FINANCE_QUEUE_PATH`.
 - The queue is durable JSONL on disk. Duplicate or out-of-order notifications must remain harmless.
@@ -23,8 +23,10 @@
 
 - **Mode**: incremental-only (no backfill). The state file was seeded so all currently labeled emails are treated as pre-existing; only future labeled emails are processed.
 - **Polling frequency**: 30 seconds (`finance-worker-loop --poll-interval-seconds 30`).
+- **Polling API shape**: each label poll lists message IDs first and fetches full Gmail payloads only for unseen IDs, avoiding repeated full-message fetches for already processed mail.
 - **Docker Compose env loading**: services load repo-local `.env` for integration settings and `/home/nico/.hermes/.env` for Hermes-managed Google Workspace OAuth credentials. Keep Google OAuth secrets out of the repository.
 - **Telegram notifications**: the worker sends new-transaction messages directly when it inserts a new canonical transaction. No scheduled Hermes or cron watcher is required.
+- **Delay diagnostics**: worker logs include per-iteration elapsed time, label-list counts, unseen-message fetch counts, message ingestion timing, Sheets upsert timing, and Telegram send timing. Use `docker compose logs --timestamps --tail=300 worker` to correlate Gmail receipt, processing, and notification stages.
 - **Parse-failure repairs**: parser failures are written to `data/parse_failures.jsonl` and can be drained with `finance-drain-parse-failures` to spawn Hermes for each failure event. (If you run a cron watcher externally, document it alongside your ops tooling.)
 
 ## Runtime Modes

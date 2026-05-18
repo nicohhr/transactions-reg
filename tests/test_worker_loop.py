@@ -19,10 +19,22 @@ def _message(message_id: str, history_id: str, subject: str, body: str) -> Email
 class FakeGmailClient:
     def __init__(self) -> None:
         self.queries: list[tuple[str | None, str | None, str | None]] = []
+        self.fetched_message_ids: list[str] = []
         self.messages = [
             _message("msg-2", "11", "Comprobante de transferencia exitoso - Tenpo", _fixture_text("tenpo_transfer_out.txt")),
             _message("msg-1", "10", "Compra", _fixture_text("tenpo_purchase.txt")),
         ]
+
+    def list_message_ids(self, query: str | None = None, after: str | None = None, before: str | None = None) -> list[str]:
+        self.queries.append((query, after, before))
+        return [message.gmail_message_id for message in self.messages]
+
+    def get_message(self, message_id: str) -> EmailMessage:
+        self.fetched_message_ids.append(message_id)
+        for message in self.messages:
+            if message.gmail_message_id == message_id:
+                return message
+        raise KeyError(message_id)
 
     def list_messages(self, query: str | None = None, after: str | None = None, before: str | None = None) -> list[EmailMessage]:
         self.queries.append((query, after, before))
@@ -139,6 +151,7 @@ def test_sync_labeled_messages_skips_already_processed_messages(tmp_path: Path) 
     assert state.last_history_id == "12"
     assert state.processed_message_ids == ["msg-1", "msg-2", "msg-3"]
     assert sheets.raw_rows == ["msg-3:pending:"]
+    assert client.fetched_message_ids == ["msg-3"]
 
 
 def test_sync_labeled_messages_continues_after_unparseable_messages(tmp_path: Path) -> None:

@@ -45,6 +45,15 @@ class FakeGmailClient:
             )
         ]
 
+    def list_message_ids(self, query: str | None = None, after: str | None = None, before: str | None = None):
+        return [message.gmail_message_id for message in self.messages]
+
+    def get_message(self, message_id: str):
+        for message in self.messages:
+            if message.gmail_message_id == message_id:
+                return message
+        raise KeyError(message_id)
+
     def list_messages(self, query: str | None = None, after: str | None = None, before: str | None = None):
         return self.messages
 

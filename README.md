@@ -1,6 +1,6 @@
 # Finance Gmail Tracker
 
-Automatically parses bank transaction emails from Gmail and logs them to a Google Sheet. A containerized worker polls for new emails every 30 seconds, extracts transaction data using deterministic parsers, and appends rows to the canonical `Transactions` tab. When a transaction has `transaction_at`, the writer also creates or refreshes an on-demand monthly view tab named `Transactions MM-YYYY` using the spreadsheet locale's formula separator. When a new canonical transaction is inserted, the worker sends a Telegram notification directly. If a parser fails on an unknown email pattern, the failure is queued for later repair (typically via Hermes).
+Automatically parses bank transaction emails from Gmail and logs them to a Google Sheet. A containerized worker polls for new emails every 30 seconds, lists message IDs for the configured Gmail label, fetches full message bodies only for IDs not already in `data/state.json`, extracts transaction data using deterministic parsers, and appends rows to the canonical `Transactions` tab. When a transaction has `transaction_at`, the writer also creates or refreshes an on-demand monthly view tab named `Transactions MM-YYYY` using the spreadsheet locale's formula separator. When a new canonical transaction is inserted, the worker sends a Telegram notification directly. If a parser fails on an unknown email pattern, the failure is queued for later repair (typically via Hermes).
 
 ## Supported Banks
 
@@ -11,7 +11,7 @@ Automatically parses bank transaction emails from Gmail and logs them to a Googl
 ## How It Works
 
 1. Gmail filters label incoming bank emails with `transactions`.
-2. The worker container polls for new labeled emails.
+2. The worker container polls the label by message ID and fetches only unseen message bodies.
 3. Each email is parsed into a canonical transaction (amount, merchant, date, type).
 4. Parsed transactions are deduped and written to three canonical Google Sheets tabs: `RawEmails`, `Transactions`, and `EmailTransactionLinks`.
 5. If a transaction has `transaction_at`, the writer creates or refreshes a monthly view tab named `Transactions MM-YYYY`; pt_BR spreadsheets receive semicolon-separated formulas and en_US spreadsheets receive comma-separated formulas.
@@ -25,6 +25,8 @@ cp .env.example .env   # fill in your values
 docker compose up -d worker
 docker compose logs -f worker
 ```
+
+Worker logs include per-iteration timing, label-list counts, unseen-message fetch counts, message ingestion timing, Sheets upsert timing, and Telegram send timing. Use `docker compose logs --timestamps --tail=300 worker` when investigating notification delay.
 
 ## Setup
 

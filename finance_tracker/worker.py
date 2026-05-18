@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import logging
 from pathlib import Path
+import time
 from typing import Iterable
 
 from finance_tracker.dedupe import AccountHint, DedupeStore
@@ -12,6 +14,8 @@ from finance_tracker.parse_failures import enqueue_parse_failure
 from finance_tracker.parsers import ParseError, parse_email
 from finance_tracker.sheets import SheetsWriter
 from finance_tracker.state import JsonStateStore, State
+
+logger = logging.getLogger(__name__)
 
 
 def ingest_messages(
@@ -29,23 +33,43 @@ def ingest_messages(
     for message in messages:
         if message.gmail_message_id in state.processed_message_ids:
             continue
+        message_started = time.monotonic()
+        received_at = message.received_at.isoformat() if message.received_at else "unknown"
+        logger.info("Ingesting Gmail message %s received_at=%s", message.gmail_message_id, received_at)
         sheets.append_raw_email(message, parse_status="pending")
         try:
             event = parse_email(message)
             decision, canonical = dedupe.upsert(event, own_accounts=own_accounts)
+            sheets_started = time.monotonic()
             inserted = sheets.upsert_transaction(canonical)
+            logger.info(
+                "Sheets upsert for message %s canonical_id=%s inserted=%s took %.2fs",
+                message.gmail_message_id,
+                canonical.canonical_id,
+                inserted,
+                time.monotonic() - sheets_started,
+            )
             if inserted:
                 if telegram_sender is not None:
+                    telegram_started = time.monotonic()
                     telegram_sender.send_new_transaction(canonical, message, settings.spreadsheet_url if settings else None)
+                    logger.info(
+                        "Telegram notification for message %s canonical_id=%s took %.2fs",
+                        message.gmail_message_id,
+                        canonical.canonical_id,
+                        time.monotonic() - telegram_started,
+                    )
                 elif notification_queue is not None:
                     notification_queue.enqueue_new_transaction(canonical, message)
             sheets.link_email(message.gmail_message_id, canonical.canonical_id, decision)
             state.processed_message_ids.append(message.gmail_message_id)
             processed += 1
+            logger.info("Finished Gmail message %s in %.2fs", message.gmail_message_id, time.monotonic() - message_started)
         except ParseError as exc:
             sheets.append_raw_email(message, parse_status="failed", error=str(exc))
             if parse_failure_queue_path is not None and settings is not None:
                 enqueue_parse_failure(parse_failure_queue_path, message, exc, settings)
+            logger.info("Parser failed for Gmail message %s: %s", message.gmail_message_id, exc)
         except Exception as exc:
             sheets.append_raw_email(message, parse_status="failed", error=str(exc))
             raise

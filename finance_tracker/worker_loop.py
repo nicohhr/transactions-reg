@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import logging
 import time
 from pathlib import Path
 from typing import Sequence
@@ -15,6 +16,8 @@ from finance_tracker.sheets import SheetsWriter
 from finance_tracker.state import JsonStateStore, JsonlQueue
 from finance_tracker.worker import ingest_messages, process_notifications
 
+logger = logging.getLogger(__name__)
+
 
 def sync_labeled_messages(
     settings: Settings,
@@ -28,10 +31,22 @@ def sync_labeled_messages(
     notification_queue: TransactionNotificationQueue | None = None,
 ) -> int:
     dedupe = dedupe or DedupeStore()
-    messages = sorted(
-        gmail.list_messages(query=f"label:{settings.gmail_label}", after=after, before=before),
-        key=_message_sort_key,
+    query = f"label:{settings.gmail_label}"
+    state = state_store.load()
+    started = time.monotonic()
+    message_ids = gmail.list_message_ids(query=query, after=after, before=before)
+    unseen_message_ids = [message_id for message_id in message_ids if message_id not in state.processed_message_ids]
+    listed_elapsed = time.monotonic() - started
+    logger.info(
+        "Gmail label poll listed %d messages and %d unseen messages in %.2fs",
+        len(message_ids),
+        len(unseen_message_ids),
+        listed_elapsed,
     )
+    messages = sorted((gmail.get_message(message_id) for message_id in unseen_message_ids), key=_message_sort_key)
+    fetched_elapsed = time.monotonic() - started
+    if unseen_message_ids:
+        logger.info("Gmail label poll fetched %d unseen messages in %.2fs", len(unseen_message_ids), fetched_elapsed)
     latest_history_id = _latest_history_id(messages)
     with state_store.transaction() as state:
         processed = ingest_messages(
@@ -48,6 +63,7 @@ def sync_labeled_messages(
             state.last_history_id is None or _history_id_gt(latest_history_id, state.last_history_id)
         ):
             state.last_history_id = latest_history_id
+    logger.info("Gmail label poll processed %d messages in %.2fs", processed, time.monotonic() - started)
     return processed
 
 
@@ -61,9 +77,13 @@ def run_worker_iteration(
     telegram_sender: TelegramSender | None = None,
 ) -> int:
     if not live_enabled:
+        logger.info("Worker iteration skipped because live runtime is not enabled")
         return 0
 
+    started = time.monotonic()
     notifications, source_path = queue.claim()
+    if notifications:
+        logger.info("Processing %d queued Pub/Sub notifications", len(notifications))
     processed = process_notifications(
         notifications,
         gmail,
@@ -77,6 +97,8 @@ def run_worker_iteration(
     if settings.pubsub_topic is None:
         processed += sync_labeled_messages(settings, gmail, sheets, state_store, telegram_sender=telegram_sender)
         notifications, source_path = queue.claim()
+        if notifications:
+            logger.info("Processing %d queued Pub/Sub notifications after label poll", len(notifications))
         processed += process_notifications(
             notifications,
             gmail,
@@ -87,6 +109,7 @@ def run_worker_iteration(
             settings=settings,
         )
         queue.ack(source_path)
+    logger.info("Worker iteration processed %d messages in %.2fs", processed, time.monotonic() - started)
     return processed
 
 
@@ -121,6 +144,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser.add_argument("--poll-interval-seconds", type=float, default=30.0)
     parser.add_argument("--once", action="store_true")
     args = parser.parse_args(argv)
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
 
     settings = Settings.from_env()
     queue = JsonlQueue(settings.queue_path)
