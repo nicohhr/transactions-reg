@@ -96,6 +96,30 @@
 - Initialize or repair the live sheet and label:
   - `finance-bootstrap`
 
+## Debugging notification delays (Gmail vs Sheets vs Telegram)
+
+The worker is synchronous per message: it appends RawEmails, parses, upserts to Sheets, and (if inserted) sends Telegram in the same loop.
+
+To diagnose delay for a specific transfer email, use container logs and look for one gmail_message_id across these lines:
+
+- `Ingesting Gmail message <id> received_at=<...>`
+- `Sheets upsert for message <id> ... took <Xs>`
+- `Telegram notification for message <id> ... took <Xs>`
+- `Finished Gmail message <id> in <Xs>`
+- `Gmail label poll listed <N> messages and <M> unseen messages in <Xs>`
+
+Command:
+
+```bash
+docker logs --since 30m transactions-reg-worker-1 | rg "Ingesting Gmail message|Sheets upsert|Telegram notification|Finished Gmail message|Gmail label poll listed"
+```
+
+Interpretation:
+- Large gap before `Ingesting Gmail message` -> poll interval / Gmail listing latency.
+- Large `Sheets upsert ... took` -> Google Sheets API latency/quota.
+- Large `Telegram notification ... took` -> Telegram API/network delay.
+- No `Telegram notification ...` for an email -> the transaction was not considered a *new insert* (`inserted=False`) or Telegram env vars are missing.
+
 ## Recovery Steps
 
 - If the worker stops processing new mail, check `data/state.json` first.
