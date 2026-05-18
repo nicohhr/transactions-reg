@@ -25,7 +25,7 @@ class FakeValues:
         self.updates = []
         self.appends = []
 
-    def get(self, spreadsheetId, range):
+    def get(self, spreadsheetId, range, **kwargs):
         tab = range.split("!", 1)[0]
         if range.endswith("1:1"):
             values = [self.tabs[tab][0]] if self.tabs.get(tab) else []
@@ -63,15 +63,18 @@ class FakeValues:
 
 
 class FakeSheetsService:
-    def __init__(self, tabs=None) -> None:
+    def __init__(self, tabs=None, locale: str = "en_US") -> None:
         self.values_resource = FakeValues(tabs or {})
         self.spreadsheet_tabs = list((tabs or {}).keys())
         self.batch_updates = []
+        self.locale = locale
 
     def spreadsheets(self):
         return self
 
     def get(self, spreadsheetId, fields=None):
+        if fields == "properties.locale":
+            return Request({"properties": {"locale": self.locale}})
         return Request({"sheets": [{"properties": {"title": title}} for title in self.spreadsheet_tabs]})
 
     def batchUpdate(self, spreadsheetId, body):
@@ -139,6 +142,50 @@ def test_upsert_transaction_appends_when_canonical_id_is_new() -> None:
     assert inserted is True
     assert len(service.values_resource.tabs["Transactions"]) == 2
     assert service.values_resource.tabs["Transactions"][1][0] == "txn_2"
+
+
+def test_upsert_transaction_creates_monthly_view_on_demand_with_en_us_formula() -> None:
+    tabs = {"Transactions": [["canonical_id", "merchant", "transaction_at"]]}
+    service = FakeSheetsService(tabs)
+    writer = GoogleSheetsWriter("sheet-id", service=service)
+
+    inserted = writer.upsert_transaction(transaction())
+
+    assert inserted is True
+    assert service.spreadsheet_tabs.count("Transactions 01-2026") == 1
+    assert service.values_resource.tabs["Transactions 01-2026"][0][0] == (
+        '=IFERROR(FILTER(Transactions!A2:ZZ,'
+        'REGEXMATCH(TO_TEXT(INDEX(Transactions!A2:ZZ,,MATCH("transaction_at",Transactions!1:1,0))), "^2026-01-")),'
+        '"")'
+    )
+
+
+def test_ensure_monthly_tab_uses_semicolon_formula_for_pt_br_locale() -> None:
+    service = FakeSheetsService({"Transactions": [["canonical_id", "merchant", "transaction_at"]]}, locale="pt_BR")
+    writer = GoogleSheetsWriter("sheet-id", service=service)
+
+    writer.ensure_monthly_tab(transaction().primary.transaction_at)
+
+    assert service.values_resource.tabs["Transactions 01-2026"][0][0] == (
+        '=IFERROR(FILTER(Transactions!A2:ZZ;'
+        'REGEXMATCH(TO_TEXT(INDEX(Transactions!A2:ZZ;;MATCH("transaction_at";Transactions!1:1;0))); "^2026-01-"));'
+        '"")'
+    )
+
+
+def test_ensure_monthly_tab_is_idempotent() -> None:
+    service = FakeSheetsService({"Transactions": [["canonical_id", "merchant", "transaction_at"]]})
+    writer = GoogleSheetsWriter("sheet-id", service=service)
+    transaction_at = transaction().primary.transaction_at
+
+    writer.ensure_monthly_tab(transaction_at)
+    writer.ensure_monthly_tab(transaction_at)
+
+    assert service.spreadsheet_tabs.count("Transactions 01-2026") == 1
+    assert service.values_resource.tabs["Transactions 01-2026"][0][0].startswith("=IFERROR(FILTER(")
+
+    monthly_updates = [r for (r, _vals) in service.values_resource.updates if r == "Transactions 01-2026!A1"]
+    assert len(monthly_updates) == 1
 
 
 def test_init_creates_missing_tabs() -> None:

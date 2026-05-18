@@ -1,9 +1,29 @@
+x-finance-env-files: &finance-env-files
+  - .env
+  - /home/nico/.hermes/.env
+
+x-finance-env-overrides: &finance-env-overrides
+  - FINANCE_SHEET_ID
+  - FINANCE_GMAIL_LABEL
+  - FINANCE_GMAIL_LABEL_ID
+  - FINANCE_PUBSUB_TOPIC
+  - FINANCE_WEBHOOK_SECRET
+  - FINANCE_STATE_PATH
+  - FINANCE_QUEUE_PATH
+  - FINANCE_NOTIFICATION_QUEUE_PATH
+  - FINANCE_PARSE_FAILURE_QUEUE_PATH
+  - FINANCE_SPREADSHEET_URL
+  - TELEGRAM_BOT_TOKEN
+  - FINANCE_TELEGRAM_BOT_TOKEN
+  - TELEGRAM_CHAT_ID
+  - FINANCE_TELEGRAM_CHAT_ID
+
 services:
   worker:
     build: .
     command: ["finance-worker-loop", "--poll-interval-seconds", "30"]
-    env_file:
-      - .env
+    env_file: *finance-env-files
+    environment: *finance-env-overrides
     restart: unless-stopped
     volumes:
       - ./data:/app/data
@@ -13,8 +33,8 @@ services:
       - pubsub
     build: .
     command: ["finance-webhook", "--host", "0.0.0.0", "--port", "8080"]
-    env_file:
-      - .env
+    env_file: *finance-env-files
+    environment: *finance-env-overrides
     ports:
       - "8080:8080"
     restart: unless-stopped

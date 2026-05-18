@@ -10,6 +10,7 @@
 
 - The worker is the production path for local use.
 - In the default local runtime, the worker polls Gmail for messages with the configured label, parses unseen messages, dedupes them, and writes raw rows plus canonical transaction rows to Google Sheets.
+- Canonical writes only go to `Transactions`; monthly tabs named `Transactions MM-YYYY` are on-demand views that are refreshed when a transaction has `transaction_at`, using the spreadsheet locale's formula argument separator.
 - Pub/Sub push support is optional. When configured, the webhook only authenticates the push request, decodes the payload, and writes it to `FINANCE_QUEUE_PATH`.
 - The queue is durable JSONL on disk. Duplicate or out-of-order notifications must remain harmless.
 - Interrupted queue batches are held in `FINANCE_QUEUE_PATH.processing` and retried automatically on the next worker run.
@@ -22,13 +23,14 @@
 
 - **Mode**: incremental-only (no backfill). The state file was seeded so all currently labeled emails are treated as pre-existing; only future labeled emails are processed.
 - **Polling frequency**: 30 seconds (`finance-worker-loop --poll-interval-seconds 30`).
+- **Docker Compose env loading**: services load repo-local `.env` for integration settings and `/home/nico/.hermes/.env` for Hermes-managed Google Workspace OAuth credentials. Keep Google OAuth secrets out of the repository.
 - **Telegram notifications**: the worker sends new-transaction messages directly when it inserts a new canonical transaction. No scheduled Hermes or cron watcher is required.
 - **Parse-failure repairs**: a watcher cron job drains `data/parse_failures.jsonl` every minute and spawns Hermes for each failure event. Hermes is configured to use Codex gpt-5.4-mini for code changes and plan execution.
 
 ## Runtime Modes
 
 - Local production sync mode:
-  - `finance-bootstrap` ensures the Gmail label exists and the Sheets tabs are created.
+  - `finance-bootstrap` ensures the Gmail label exists and the canonical Sheets tabs are created.
   - `finance-sync` performs a one-shot labeled-mail sync against the live sheet.
   - `finance-worker-loop` runs the long-lived local background service.
   - `docker compose up -d worker` starts the production-local worker container.
@@ -71,7 +73,7 @@
 - `GOOGLE_OAUTH_CLIENT_ID`
 - `GOOGLE_OAUTH_CLIENT_SECRET`
 - `GOOGLE_OAUTH_TOKEN`
-  - JSON OAuth token payload. `GOOGLE_OAUTH_TOKEN_JSON` is also accepted for backward compatibility.
+  - JSON OAuth token payload. `GOOGLE_OAUTH_TOKEN_JSON` is also accepted for backward compatibility. Docker Compose reads these Google OAuth values from `/home/nico/.hermes/.env`; the repo-local `.env` should contain only non-secret integration settings.
 
 ## Operations
 
@@ -97,7 +99,7 @@
 - If the worker stops processing new mail, check `data/state.json` first.
 - If Gmail history becomes invalid or the state file is corrupt, stop the worker, back up the current `data/state.json`, delete it, run `finance-bootstrap`, then run `finance-sync` once before restarting the worker.
 - If the webhook queue looks stuck, inspect `data/queue.jsonl` and replay or remove only after confirming the worker is healthy.
-- If the sheet tabs are missing, rerun `finance-bootstrap`; `GoogleSheetsWriter` will create `RawEmails`, `Transactions`, and `EmailTransactionLinks`.
+- If the sheet tabs are missing, rerun `finance-bootstrap`; `GoogleSheetsWriter` will create `RawEmails`, `Transactions`, and `EmailTransactionLinks`. Monthly `Transactions MM-YYYY` tabs are created later on demand during transaction upserts. pt_BR monthly-tab formulas use semicolon separators; en_US formulas use commas.
 - If parser failures are queued, run `finance-drain-parse-failures`; interrupted drains leave `data/parse_failures.jsonl.processing` in place for the next run.
 - If Pub/Sub delivery is enabled, remember it is at-least-once. Duplicate notifications must be safe and should not require manual intervention.
 
