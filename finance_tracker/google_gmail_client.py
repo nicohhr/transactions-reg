@@ -86,9 +86,18 @@ class GoogleGmailClient:
         created = self._users().labels().create(userId=self.user_id, body=body).execute()
         return created["id"]
 
-    def modify_message_labels(self, message_id: str, add_label_ids: list[str]) -> None:
+    def modify_message_labels(self, message_id: str, add_label_ids: list[str], remove_label_ids: list[str] | None = None) -> None:
         body = {"addLabelIds": add_label_ids}
+        if remove_label_ids:
+            body["removeLabelIds"] = remove_label_ids
         self._users().messages().modify(userId=self.user_id, id=message_id, body=body).execute()
+
+    def list_filters(self) -> list[dict[str, Any]]:
+        response = self._users().settings().filters().list(userId=self.user_id).execute()
+        return list(response.get("filter", []))
+
+    def create_filter(self, body: dict[str, Any]) -> dict[str, Any]:
+        return self._users().settings().filters().create(userId=self.user_id, body=body).execute()
 
     def _build_service(self, credentials: Any | None, service_builder: Callable[..., Any] | None) -> Any:
         if service_builder is None:

@@ -3,9 +3,17 @@ from __future__ import annotations
 from dataclasses import asdict
 from datetime import datetime
 import json
+import os
+import random
+import time
 from typing import Any, Callable
 
 from finance_tracker.models import CanonicalTransaction, EmailMessage
+
+try:
+    from googleapiclient.errors import HttpError
+except ImportError:  # pragma: no cover - optional dependency
+    HttpError = None
 
 
 GOOGLE_EXTRA_MESSAGE = 'Google API libraries are not installed. Install this package with extras "[google]".'
@@ -13,6 +21,9 @@ MANUAL_TRANSACTION_COLUMNS = {"category", "subcategory", "notes"}
 REQUIRED_TABS = ("RawEmails", "Transactions", "EmailTransactionLinks")
 MONTHLY_TAB_PREFIX = "Transactions "
 SEMICOLON_FORMULA_LOCALE_PREFIXES = ("pt",)
+DEFAULT_RETRY_BUDGET_SECONDS = 60.0
+DEFAULT_RETRY_INITIAL_DELAY_SECONDS = 1.0
+DEFAULT_RETRY_MAX_DELAY_SECONDS = 8.0
 
 
 class GoogleSheetsWriter:
@@ -24,9 +35,16 @@ class GoogleSheetsWriter:
         credentials: Any | None = None,
         service: Any | None = None,
         service_builder: Callable[..., Any] | None = None,
+        *,
+        retry_budget_seconds: float | None = None,
     ) -> None:
         self.sheet_id = sheet_id
         self._service = service if service is not None else self._build_service(credentials, service_builder)
+        self._retry_budget_seconds = _retry_budget_seconds(retry_budget_seconds)
+        self._spreadsheet_locale_cache: str | None = None
+        self._existing_tab_titles_cache: list[str] | None = None
+        self._header_row_cache: dict[str, list[str]] = {}
+        self._monthly_formula_cache: dict[str, str] = {}
         self._ensure_tabs()
 
     def append_raw_email(self, message: EmailMessage, parse_status: str, error: str | None = None) -> None:
@@ -88,14 +106,19 @@ class GoogleSheetsWriter:
         existing_tabs = set(self._existing_tab_titles())
         if tab_title not in existing_tabs:
             body = {"requests": [{"addSheet": {"properties": {"title": tab_title}}}]}
-            self._service.spreadsheets().batchUpdate(spreadsheetId=self.sheet_id, body=body).execute()
+            self._execute_request(self._service.spreadsheets().batchUpdate(spreadsheetId=self.sheet_id, body=body))
+            self._mark_tab_created(tab_title)
 
         separator = _formula_argument_separator(self._spreadsheet_locale())
         desired_formula = _monthly_tab_formula(month_key, separator)
-        existing = self._get_formula_values(f"{tab_title}!A1")
-        existing_formula = existing[0][0] if existing and existing[0] else None
+        existing_formula = self._monthly_formula_cache.get(tab_title)
+        if existing_formula is None:
+            existing = self._get_formula_values(f"{tab_title}!A1")
+            existing_formula = existing[0][0] if existing and existing[0] else None
+            self._monthly_formula_cache[tab_title] = existing_formula or ""
         if existing_formula != desired_formula:
             self._update_values(f"{tab_title}!A1", [[desired_formula]])
+            self._monthly_formula_cache[tab_title] = desired_formula
 
         return tab_title
 
@@ -114,10 +137,16 @@ class GoogleSheetsWriter:
         if not missing_tabs:
             return
         body = {"requests": [{"addSheet": {"properties": {"title": tab}}} for tab in missing_tabs]}
-        self._service.spreadsheets().batchUpdate(spreadsheetId=self.sheet_id, body=body).execute()
+        self._execute_request(self._service.spreadsheets().batchUpdate(spreadsheetId=self.sheet_id, body=body))
+        for tab in missing_tabs:
+            self._mark_tab_created(tab)
 
     def _existing_tab_titles(self) -> list[str]:
-        response = self._service.spreadsheets().get(spreadsheetId=self.sheet_id, fields="sheets.properties.title").execute()
+        if self._existing_tab_titles_cache is not None:
+            return list(self._existing_tab_titles_cache)
+        response = self._execute_request(
+            self._service.spreadsheets().get(spreadsheetId=self.sheet_id, fields="sheets.properties.title")
+        )
         sheets = response.get("sheets", [])
         titles: list[str] = []
         for sheet in sheets:
@@ -125,58 +154,96 @@ class GoogleSheetsWriter:
             title = properties.get("title")
             if title:
                 titles.append(title)
+        self._existing_tab_titles_cache = list(titles)
         return titles
 
     def _spreadsheet_locale(self) -> str | None:
-        response = self._service.spreadsheets().get(spreadsheetId=self.sheet_id, fields="properties.locale").execute()
+        if self._spreadsheet_locale_cache is not None:
+            return self._spreadsheet_locale_cache
+        response = self._execute_request(self._service.spreadsheets().get(spreadsheetId=self.sheet_id, fields="properties.locale"))
         properties = response.get("properties") or {}
         locale = properties.get("locale")
-        return locale if isinstance(locale, str) else None
+        self._spreadsheet_locale_cache = locale if isinstance(locale, str) else None
+        return self._spreadsheet_locale_cache
 
     def _append_dict(self, tab: str, row: dict[str, Any]) -> None:
-        values = self._get_values(f"{tab}!1:1")
-        headers = values[0] if values else []
+        headers = self._get_header_row(tab)
         if not headers:
             headers = list(row)
             self._update_values(f"{tab}!A1", [headers])
+            self._header_row_cache[tab] = list(headers)
         else:
             headers = self._extend_headers(tab, headers, row)
         self._append_values(f"{tab}!A1", [[_format_value(row.get(header, "")) for header in headers]])
 
     def _extend_headers(self, tab: str, headers: list[str], row: dict[str, Any]) -> list[str]:
-        return _extend_headers(tab, headers, row, self._update_values)
+        return _extend_headers(tab, headers, row, self._update_values, cache_setter=lambda extended: self._set_header_row_cache(tab, extended))
 
     def _values(self) -> Any:
         return self._service.spreadsheets().values()
 
     def _get_values(self, range_name: str) -> list[list[Any]]:
-        response = self._values().get(spreadsheetId=self.sheet_id, range=range_name).execute()
+        response = self._execute_request(self._values().get(spreadsheetId=self.sheet_id, range=range_name))
         return response.get("values", [])
 
     def _get_formula_values(self, range_name: str) -> list[list[Any]]:
-        response = self._values().get(
+        response = self._execute_request(self._values().get(
             spreadsheetId=self.sheet_id,
             range=range_name,
             valueRenderOption="FORMULA",
-        ).execute()
+        ))
         return response.get("values", [])
 
     def _append_values(self, range_name: str, values: list[list[Any]]) -> None:
-        self._values().append(
+        self._execute_request(self._values().append(
             spreadsheetId=self.sheet_id,
             range=range_name,
             valueInputOption="USER_ENTERED",
             insertDataOption="INSERT_ROWS",
             body={"values": values},
-        ).execute()
+        ))
 
     def _update_values(self, range_name: str, values: list[list[Any]]) -> None:
-        self._values().update(
+        self._execute_request(self._values().update(
             spreadsheetId=self.sheet_id,
             range=range_name,
             valueInputOption="USER_ENTERED",
             body={"values": values},
-        ).execute()
+        ))
+
+    def _get_header_row(self, tab: str) -> list[str]:
+        if tab in self._header_row_cache:
+            return list(self._header_row_cache[tab])
+        values = self._get_values(f"{tab}!1:1")
+        headers = list(values[0]) if values else []
+        self._header_row_cache[tab] = list(headers)
+        return headers
+
+    def _set_header_row_cache(self, tab: str, headers: list[str]) -> None:
+        self._header_row_cache[tab] = list(headers)
+
+    def _mark_tab_created(self, tab: str) -> None:
+        if self._existing_tab_titles_cache is None:
+            return
+        if tab not in self._existing_tab_titles_cache:
+            self._existing_tab_titles_cache.append(tab)
+
+    def _execute_request(self, request: Any) -> Any:
+        deadline = time.monotonic() + self._retry_budget_seconds
+        attempt = 0
+        while True:
+            try:
+                return request.execute()
+            except Exception as exc:  # pragma: no cover - exercised via tests
+                if not _is_retryable_429(exc):
+                    raise
+                delay = min(DEFAULT_RETRY_INITIAL_DELAY_SECONDS * (2**attempt), DEFAULT_RETRY_MAX_DELAY_SECONDS)
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise
+                sleep_for = min(delay + random.uniform(0, delay), remaining)
+                time.sleep(sleep_for)
+                attempt += 1
 
 
 def _transaction_row(transaction: CanonicalTransaction) -> dict[str, Any]:
@@ -213,6 +280,7 @@ def _extend_headers(
     headers: list[str],
     row: dict[str, Any],
     update_values: Callable[[str, list[list[Any]]], None] | None = None,
+    cache_setter: Callable[[list[str]], None] | None = None,
 ) -> list[str]:
     missing = [key for key in row if key not in headers]
     if not missing:
@@ -220,6 +288,8 @@ def _extend_headers(
     extended = headers + missing
     if update_values is not None:
         update_values(f"{tab}!A1", [extended])
+    if cache_setter is not None:
+        cache_setter(extended)
     return extended
 
 
@@ -255,3 +325,19 @@ def _monthly_tab_formula(month_key: str, separator: str = ",") -> str:
         '""'
         ')'
     )
+
+
+def _retry_budget_seconds(value: float | None) -> float:
+    if value is not None:
+        return float(value)
+    raw = os.getenv("FINANCE_SHEETS_RETRY_BUDGET_SECONDS")
+    if raw is None or raw == "":
+        return DEFAULT_RETRY_BUDGET_SECONDS
+    try:
+        return float(raw)
+    except ValueError:
+        return DEFAULT_RETRY_BUDGET_SECONDS
+
+
+def _is_retryable_429(exc: Exception) -> bool:
+    return getattr(getattr(exc, "resp", None), "status", None) == 429

@@ -5,6 +5,11 @@ from pathlib import Path
 import time
 from typing import Iterable
 
+try:
+    from googleapiclient.errors import HttpError
+except ImportError:  # pragma: no cover - optional dependency
+    HttpError = None
+
 from finance_tracker.dedupe import AccountHint, DedupeStore
 from finance_tracker.config import Settings
 from finance_tracker.gmail_client import GmailClient
@@ -36,8 +41,8 @@ def ingest_messages(
         message_started = time.monotonic()
         received_at = message.received_at.isoformat() if message.received_at else "unknown"
         logger.info("Ingesting Gmail message %s received_at=%s", message.gmail_message_id, received_at)
-        sheets.append_raw_email(message, parse_status="pending")
         try:
+            sheets.append_raw_email(message, parse_status="pending")
             event = parse_email(message)
             decision, canonical = dedupe.upsert(event, own_accounts=own_accounts)
             sheets_started = time.monotonic()
@@ -71,6 +76,13 @@ def ingest_messages(
                 enqueue_parse_failure(parse_failure_queue_path, message, exc, settings)
             logger.info("Parser failed for Gmail message %s: %s", message.gmail_message_id, exc)
         except Exception as exc:
+            if _is_sheets_rate_limit(exc):
+                logger.warning(
+                    "Sheets rate limit while ingesting Gmail message %s; stopping iteration after %d processed",
+                    message.gmail_message_id,
+                    processed,
+                )
+                return processed
             sheets.append_raw_email(message, parse_status="failed", error=str(exc))
             raise
     return processed
@@ -109,3 +121,9 @@ def process_notifications(
             )
             state.last_history_id = new_history_id
     return processed
+
+
+def _is_sheets_rate_limit(exc: Exception) -> bool:
+    if HttpError is not None and isinstance(exc, HttpError):
+        return getattr(getattr(exc, "resp", None), "status", None) == 429
+    return getattr(getattr(exc, "resp", None), "status", None) == 429

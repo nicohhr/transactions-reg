@@ -18,6 +18,7 @@
 - Deterministic parser failures are written to `FINANCE_PARSE_FAILURE_QUEUE_PATH` as durable JSONL events. Draining that queue spawns Hermes from the repository workdir, one event at a time.
 - Google API access is optional. If OAuth env vars are absent, commands stay in dry-run/no-op mode and do not call Google APIs.
 - The Gmail label defaults to `transactions`.
+- Gmail filter management requires the `gmail.settings.basic` OAuth scope when run live.
 
 ## Current Runtime State
 
@@ -32,10 +33,11 @@
 ## Runtime Modes
 
 - Local production sync mode:
-  - `finance-bootstrap` ensures the Gmail label exists and the canonical Sheets tabs are created.
-  - `finance-sync` performs a one-shot labeled-mail sync against the live sheet.
-  - `finance-worker-loop` runs the long-lived local background service.
-  - `docker compose up -d worker` starts the production-local worker container.
+- `finance-bootstrap` ensures the Gmail label exists and the canonical Sheets tabs are created.
+- `finance-ensure-gmail-filters` plans Gmail filter creation by default; `--live` applies filters and `--apply-existing` backfills existing mail, with `--archive-future` and `--archive-existing` controlling inbox retention.
+- `finance-sync` performs a one-shot labeled-mail sync against the live sheet.
+- `finance-worker-loop` runs the long-lived local background service.
+- `docker compose up -d worker` starts the production-local worker container.
 - Optional Pub/Sub mode:
   - `finance-renew-watch` starts or renews Gmail watch notifications for the label and Pub/Sub topic.
   - `finance-webhook` receives authenticated Pub/Sub push requests and enqueues them.
@@ -76,6 +78,20 @@
 - `GOOGLE_OAUTH_CLIENT_SECRET`
 - `GOOGLE_OAUTH_TOKEN`
   - JSON OAuth token payload. `GOOGLE_OAUTH_TOKEN_JSON` is also accepted for backward compatibility. Docker Compose reads these Google OAuth values from `/home/nico/.hermes/.env`; the repo-local `.env` should contain only non-secret integration settings.
+  - If the shell has a stale exported `GOOGLE_OAUTH_TOKEN`, it can override the Hermes-managed file, so clear old exports before running live Gmail commands.
+- `FINANCE_MAX_MESSAGES_PER_ITERATION`
+  - Caps how many unseen Gmail messages are fully fetched + processed per poll iteration (default 20). This reduces burst load and helps avoid Sheets quota spikes.
+- `FINANCE_SHEETS_RETRY_BUDGET_SECONDS`
+  - Total retry budget for Sheets API HTTP 429 backoff per operation (default 60 seconds). When exceeded, the worker stops the current iteration gracefully and resumes next poll.
+
+## Testing (Google Sheets quota awareness)
+
+- Unit tests (`pytest`) run against fakes/mocks and do **not** call the real Google APIs.
+- Any **live** run that touches Sheets (e.g. `finance-sync`, `finance-worker-loop`, `finance-bootstrap` in live mode) is constrained by the Google Sheets API per-minute quota (commonly **60 read/write requests per minute per user**).
+- When validating changes against the real sheet, assume quota is tight and prefer:
+  - incremental-only (avoid backfill bursts)
+  - small batches via `FINANCE_MAX_MESSAGES_PER_ITERATION`
+  - keep `FINANCE_SHEETS_RETRY_BUDGET_SECONDS` in mind (429 backoff may pause an iteration)
 
 ## Operations
 
@@ -95,6 +111,8 @@
   - `finance-drain-parse-failures`
 - Initialize or repair the live sheet and label:
   - `finance-bootstrap`
+- Plan or apply Gmail filters:
+  - `finance-ensure-gmail-filters [--live] [--apply-existing] [--archive-future] [--archive-existing]`
 
 ## Debugging notification delays (Gmail vs Sheets vs Telegram)
 
@@ -131,7 +149,10 @@ Interpretation:
 
 ## Known Limitations
 
-- Google Sheets API has a per-minute quota (60 write/read requests per minute per user). During backfill or heavy load, the worker may hit 429 errors. The recommended mitigation is to avoid backfills and rely on incremental mode.
+- Google Sheets API has a per-minute quota (60 read/write requests per minute per user). During bursts (many unseen messages) the worker may hit HTTP 429. Mitigations:
+  - Keep incremental-only mode (seed state so the worker processes only future labeled mail).
+  - Use `FINANCE_MAX_MESSAGES_PER_ITERATION` to cap burst processing per poll.
+  - The Sheets writer retries HTTP 429 with exponential backoff up to `FINANCE_SHEETS_RETRY_BUDGET_SECONDS`; if the budget is exceeded, the worker stops the current iteration gracefully and resumes on the next poll.
 - Docker writes `data/` files as root. Host-side drain scripts (e.g., Hermes watchers or manual queue drains) may fail with permission denied if the queue files were created by the container. The watcher scripts include a `chown` fix.
 - Hermes parse-failure repair runs depend on OpenAI Codex quota availability. If quota is exhausted, the failure events stay queued until the watcher retries on the next minute.
 

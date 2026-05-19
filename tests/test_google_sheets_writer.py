@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 import pytest
 
 from finance_tracker.google_sheets_writer import GoogleSheetsWriter
-from finance_tracker.models import CanonicalTransaction, CashflowEffect, ParsedTransaction, Provider, TransactionType
+from finance_tracker.models import CanonicalTransaction, CashflowEffect, EmailMessage, ParsedTransaction, Provider, TransactionType
 
 
 class Request:
@@ -19,13 +19,38 @@ class Request:
         return self.response
 
 
+class RetryableResponse:
+    def __init__(self, status):
+        self.status = status
+
+
+class RetryableHttpError(Exception):
+    def __init__(self, status=429):
+        super().__init__(status)
+        self.resp = RetryableResponse(status)
+
+
+class RetryOnceRequest:
+    def __init__(self, response=None):
+        self.response = response or {"ok": True}
+        self.calls = 0
+
+    def execute(self):
+        self.calls += 1
+        if self.calls == 1:
+            raise RetryableHttpError()
+        return self.response
+
+
 class FakeValues:
     def __init__(self, tabs):
         self.tabs = tabs
         self.updates = []
         self.appends = []
+        self.get_calls = []
 
     def get(self, spreadsheetId, range, **kwargs):
+        self.get_calls.append((range, kwargs))
         tab = range.split("!", 1)[0]
         if range.endswith("1:1"):
             values = [self.tabs[tab][0]] if self.tabs.get(tab) else []
@@ -68,11 +93,13 @@ class FakeSheetsService:
         self.spreadsheet_tabs = list((tabs or {}).keys())
         self.batch_updates = []
         self.locale = locale
+        self.get_calls = []
 
     def spreadsheets(self):
         return self
 
     def get(self, spreadsheetId, fields=None):
+        self.get_calls.append(fields)
         if fields == "properties.locale":
             return Request({"properties": {"locale": self.locale}})
         return Request({"sheets": [{"properties": {"title": title}} for title in self.spreadsheet_tabs]})
@@ -133,6 +160,22 @@ def test_upsert_transaction_updates_existing_row_and_preserves_manual_columns() 
     assert updated["notes"] == "manual note"
 
 
+def test_execute_request_retries_once_on_429_then_succeeds(monkeypatch) -> None:
+    service = FakeSheetsService({"RawEmails": [], "Transactions": [], "EmailTransactionLinks": []})
+    writer = GoogleSheetsWriter("sheet-id", service=service)
+    request = RetryOnceRequest()
+    sleeps = []
+
+    monkeypatch.setattr("finance_tracker.google_sheets_writer.time.sleep", lambda seconds: sleeps.append(seconds))
+    monkeypatch.setattr("finance_tracker.google_sheets_writer.random.uniform", lambda _a, _b: 0.0)
+
+    result = writer._execute_request(request)
+
+    assert result == {"ok": True}
+    assert request.calls == 2
+    assert sleeps == [1.0]
+
+
 def test_upsert_transaction_appends_when_canonical_id_is_new() -> None:
     service = FakeSheetsService({"Transactions": [["canonical_id", "merchant"]]})
     writer = GoogleSheetsWriter("sheet-id", service=service)
@@ -185,6 +228,52 @@ def test_ensure_monthly_tab_is_idempotent() -> None:
 
     monthly_updates = [r for (r, _vals) in service.values_resource.updates if r == "Transactions 01-2026!A1"]
     assert len(monthly_updates) == 1
+
+
+def test_caches_prevent_repeated_get_calls_for_headers_titles_and_locale() -> None:
+    service = FakeSheetsService({
+        "RawEmails": [],
+        "Transactions": [["canonical_id", "merchant", "transaction_at"]],
+        "EmailTransactionLinks": [],
+    })
+    writer = GoogleSheetsWriter("sheet-id", service=service)
+
+    writer.append_raw_email(
+        EmailMessage(
+            gmail_message_id="msg-1",
+            gmail_thread_id="thread-1",
+            gmail_history_id="hist-1",
+            received_at=datetime(2026, 1, 2, 3, 4, tzinfo=timezone.utc),
+            sender="sender@example.com",
+            subject="subject",
+            body="body",
+            snippet="snippet",
+            label_ids=["transactions"],
+        ),
+        parse_status="parsed",
+    )
+    writer.append_raw_email(
+        EmailMessage(
+            gmail_message_id="msg-2",
+            gmail_thread_id="thread-2",
+            gmail_history_id="hist-2",
+            received_at=datetime(2026, 1, 2, 3, 5, tzinfo=timezone.utc),
+            sender="sender@example.com",
+            subject="subject",
+            body="body",
+            snippet="snippet",
+            label_ids=["transactions"],
+        ),
+        parse_status="parsed",
+    )
+
+    writer.ensure_monthly_tab(transaction().primary.transaction_at)
+    writer.ensure_monthly_tab(transaction().primary.transaction_at)
+
+    assert service.get_calls.count("sheets.properties.title") == 1
+    assert service.get_calls.count("properties.locale") == 1
+    assert service.values_resource.get_calls.count(("RawEmails!1:1", {})) == 1
+    assert service.values_resource.get_calls.count(("Transactions 01-2026!A1", {"valueRenderOption": "FORMULA"})) == 1
 
 
 def test_init_creates_missing_tabs() -> None:
