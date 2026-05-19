@@ -20,6 +20,10 @@
 - The Gmail label defaults to `transactions`.
 - Gmail filter management requires the `gmail.settings.basic` OAuth scope when run live.
 
+## Repo Defaults
+
+- Primary branch: `main` (previously `master`).
+
 ## Current Runtime State
 
 - **Mode**: incremental-only (no backfill). The state file was seeded so all currently labeled emails are treated as pre-existing; only future labeled emails are processed.
