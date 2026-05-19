@@ -27,6 +27,7 @@ class Settings:
     queue_path: Path
     notification_queue_path: Path
     spreadsheet_url: str | None
+    max_messages_per_iteration: int = 20
     parse_failure_queue_path: Path = field(default_factory=lambda: Path("./data/parse_failures.jsonl"))
     telegram_bot_token: str | None = None
     telegram_chat_id: str | None = None
@@ -44,6 +45,7 @@ class Settings:
             queue_path=Path(os.getenv("FINANCE_QUEUE_PATH", "./data/queue.jsonl")),
             notification_queue_path=Path(os.getenv("FINANCE_NOTIFICATION_QUEUE_PATH", "./data/telegram_notifications.jsonl")),
             spreadsheet_url=_env("FINANCE_SPREADSHEET_URL") or spreadsheet_url_for_id(sheet_id),
+            max_messages_per_iteration=_int_env("FINANCE_MAX_MESSAGES_PER_ITERATION", 20),
             parse_failure_queue_path=Path(os.getenv("FINANCE_PARSE_FAILURE_QUEUE_PATH", "./data/parse_failures.jsonl")),
             telegram_bot_token=_env("TELEGRAM_BOT_TOKEN", "FINANCE_TELEGRAM_BOT_TOKEN"),
             telegram_chat_id=_env("TELEGRAM_CHAT_ID", "FINANCE_TELEGRAM_CHAT_ID"),
@@ -54,3 +56,13 @@ def spreadsheet_url_for_id(sheet_id: str | None) -> str | None:
     if not sheet_id:
         return None
     return f"https://docs.google.com/spreadsheets/d/{sheet_id}/edit"
+
+
+def _int_env(name: str, default: int) -> int:
+    raw = os.getenv(name)
+    if raw is None or raw.strip() == "":
+        return default
+    try:
+        return int(raw.strip())
+    except ValueError:
+        return default

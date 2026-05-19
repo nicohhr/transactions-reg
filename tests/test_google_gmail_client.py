@@ -26,6 +26,10 @@ class FakeGmailService:
         self.watch_calls = []
         self.modify_calls = []
         self.created_labels = []
+        self.created_filters = []
+        self.filters_response = {"filter": []}
+        self.labels_response = {"labels": []}
+        self.resource = None
         self.messages_by_id = {
             "msg-1": self.message("msg-1", "Hello"),
             "msg-2": self.message("msg-2", "Second"),
@@ -35,18 +39,32 @@ class FakeGmailService:
         return self
 
     def messages(self):
+        self.resource = "messages"
         return self
 
     def history(self):
+        self.resource = "history"
         return self
 
     def labels(self):
+        self.resource = "labels"
+        return self
+
+    def settings(self):
+        return self
+
+    def filters(self):
+        self.resource = "filters"
         return self
 
     def list(self, **kwargs):
-        if "startHistoryId" in kwargs:
+        if self.resource == "history" or "startHistoryId" in kwargs:
             self.history_calls.append(kwargs)
             return Request({"historyId": "12", "history": [{"messagesAdded": [{"message": {"id": "msg-2"}}]}]})
+        if self.resource == "filters":
+            return Request(self.filters_response)
+        if self.resource == "labels":
+            return Request(self.labels_response)
         self.message_list_calls.append(kwargs)
         return Request({"messages": [{"id": "msg-1"}]})
 
@@ -62,6 +80,9 @@ class FakeGmailService:
         return Request({})
 
     def create(self, **kwargs):
+        if "criteria" in kwargs.get("body", {}):
+            self.created_filters.append(kwargs)
+            return Request({"id": "filter-1", **kwargs["body"]})
         self.created_labels.append(kwargs)
         return Request({"id": "Label_transactions"})
 
@@ -112,13 +133,26 @@ def test_label_watch_and_modify_calls_gmail_endpoints() -> None:
 
     label_id = client.get_or_create_label("transactions")
     watch = client.watch(label_id, "projects/project/topics/topic")
-    client.modify_message_labels("msg-1", [label_id])
+    client.modify_message_labels("msg-1", [label_id], remove_label_ids=["INBOX"])
 
     assert label_id == "Label_transactions"
     assert service.created_labels[0]["body"]["name"] == "transactions"
     assert service.watch_calls[0]["body"] == {"labelIds": ["Label_transactions"], "topicName": "projects/project/topics/topic"}
     assert watch["historyId"] == "10"
-    assert service.modify_calls[0]["body"] == {"addLabelIds": ["Label_transactions"]}
+    assert service.modify_calls[0]["body"] == {"addLabelIds": ["Label_transactions"], "removeLabelIds": ["INBOX"]}
+
+
+def test_filters_calls_gmail_settings_endpoints() -> None:
+    service = FakeGmailService()
+    service.filters_response = {"filter": [{"id": "filter-existing"}]}
+    client = GoogleGmailClient(service=service)
+
+    filters = client.list_filters()
+    created = client.create_filter({"criteria": {"query": "from:(bank@example.com)"}, "action": {"addLabelIds": ["Label_transactions"]}})
+
+    assert filters == [{"id": "filter-existing"}]
+    assert service.created_filters[0]["body"]["criteria"]["query"] == "from:(bank@example.com)"
+    assert created["id"] == "filter-1"
 
 
 def test_missing_google_dependency_raises_clear_runtime_error(monkeypatch) -> None:

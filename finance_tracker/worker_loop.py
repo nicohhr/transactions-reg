@@ -36,6 +36,7 @@ def sync_labeled_messages(
     started = time.monotonic()
     message_ids = gmail.list_message_ids(query=query, after=after, before=before)
     unseen_message_ids = [message_id for message_id in message_ids if message_id not in state.processed_message_ids]
+    message_ids_to_fetch = unseen_message_ids[: settings.max_messages_per_iteration]
     listed_elapsed = time.monotonic() - started
     logger.info(
         "Gmail label poll listed %d messages and %d unseen messages in %.2fs",
@@ -43,10 +44,10 @@ def sync_labeled_messages(
         len(unseen_message_ids),
         listed_elapsed,
     )
-    messages = sorted((gmail.get_message(message_id) for message_id in unseen_message_ids), key=_message_sort_key)
+    messages = sorted((gmail.get_message(message_id) for message_id in message_ids_to_fetch), key=_message_sort_key)
     fetched_elapsed = time.monotonic() - started
-    if unseen_message_ids:
-        logger.info("Gmail label poll fetched %d unseen messages in %.2fs", len(unseen_message_ids), fetched_elapsed)
+    if message_ids_to_fetch:
+        logger.info("Gmail label poll fetched %d unseen messages in %.2fs", len(message_ids_to_fetch), fetched_elapsed)
     latest_history_id = _latest_history_id(messages)
     with state_store.transaction() as state:
         processed = ingest_messages(

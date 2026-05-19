@@ -18,6 +18,7 @@ web = ["flask>=3.0"]
 [project.scripts]
 finance-bootstrap = "finance_tracker.cli.bootstrap:main"
 finance-backfill = "finance_tracker.cli.backfill:main"
+finance-ensure-gmail-filters = "finance_tracker.cli.ensure_gmail_filters:main"
 finance-renew-watch = "finance_tracker.cli.renew_watch:main"
 finance-process-queue = "finance_tracker.cli.process_queue:main"
 finance-drain-telegram-notifications = "finance_tracker.cli.drain_telegram_notifications:main"

@@ -76,6 +76,24 @@ class FakeSheetsWriterNoInsert(FakeSheetsWriter):
         return False
 
 
+class FakeRateLimitError(Exception):
+    def __init__(self) -> None:
+        super().__init__("rate limited")
+        self.resp = type("Resp", (), {"status": 429})()
+
+
+class FakeSheetsWriter429OnSecondUpsert(FakeSheetsWriter):
+    def __init__(self) -> None:
+        super().__init__()
+        self.upsert_calls = 0
+
+    def upsert_transaction(self, transaction: CanonicalTransaction) -> bool:
+        self.upsert_calls += 1
+        if self.upsert_calls == 2:
+            raise FakeRateLimitError()
+        return super().upsert_transaction(transaction)
+
+
 class EmptyQueue:
     def __init__(self) -> None:
         self.acked: list[object] = []
@@ -87,7 +105,7 @@ class EmptyQueue:
         self.acked.append(source_path)
 
 
-def settings(tmp_path: Path) -> Settings:
+def settings(tmp_path: Path, max_messages_per_iteration: int = 20) -> Settings:
     return Settings(
         sheet_id="sheet-id",
         gmail_label="transactions",
@@ -98,6 +116,7 @@ def settings(tmp_path: Path) -> Settings:
         queue_path=tmp_path / "queue.jsonl",
         notification_queue_path=tmp_path / "telegram_notifications.jsonl",
         spreadsheet_url="https://docs.google.com/spreadsheets/d/sheet-id/edit",
+        max_messages_per_iteration=max_messages_per_iteration,
         parse_failure_queue_path=tmp_path / "parse_failures.jsonl",
     )
 
@@ -135,6 +154,19 @@ def test_sync_labeled_messages_forwards_optional_date_bounds(tmp_path: Path) -> 
 
     assert processed == 2
     assert client.queries == [("label:transactions", "2026/01/01", "2026/02/01")]
+
+
+def test_sync_labeled_messages_caps_messages_per_iteration_before_fetching(tmp_path: Path) -> None:
+    client = FakeGmailClient()
+    client.messages.append(_message("msg-3", "12", "Compra", _fixture_text("tenpo_purchase.txt")))
+    sheets = FakeSheetsWriter()
+    state_store = JsonStateStore(tmp_path / "state.json")
+
+    processed = sync_labeled_messages(settings(tmp_path, max_messages_per_iteration=1), client, sheets, state_store)
+
+    assert processed == 1
+    assert client.fetched_message_ids == ["msg-2"]
+    assert state_store.load().processed_message_ids == ["msg-2"]
 
 
 def test_sync_labeled_messages_skips_already_processed_messages(tmp_path: Path) -> None:
@@ -226,6 +258,23 @@ def test_sync_labeled_messages_without_telegram_config_does_not_crash(tmp_path: 
     processed = sync_labeled_messages(settings(tmp_path), client, sheets, state_store, telegram_sender=None)
 
     assert processed == 1
+
+
+def test_sync_labeled_messages_stops_on_sheets_429_but_saves_prior_messages(tmp_path: Path) -> None:
+    client = FakeGmailClient()
+    client.messages = [
+        _message("msg-1", "10", "Compra", _fixture_text("tenpo_purchase.txt")),
+        _message("msg-2", "11", "Comprobante de transferencia exitoso - Tenpo", _fixture_text("tenpo_transfer_out.txt")),
+    ]
+    sheets = FakeSheetsWriter429OnSecondUpsert()
+    state_store = JsonStateStore(tmp_path / "state.json")
+
+    processed = sync_labeled_messages(settings(tmp_path), client, sheets, state_store)
+
+    state = state_store.load()
+    assert processed == 1
+    assert state.processed_message_ids == ["msg-1"]
+    assert len(sheets.transactions) == 1
 
 
 def test_run_worker_iteration_does_not_emit_on_empty_poll(tmp_path: Path) -> None:
