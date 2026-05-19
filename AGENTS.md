@@ -84,6 +84,15 @@
 - `FINANCE_SHEETS_RETRY_BUDGET_SECONDS`
   - Total retry budget for Sheets API HTTP 429 backoff per operation (default 60 seconds). When exceeded, the worker stops the current iteration gracefully and resumes next poll.
 
+## Testing (Google Sheets quota awareness)
+
+- Unit tests (`pytest`) run against fakes/mocks and do **not** call the real Google APIs.
+- Any **live** run that touches Sheets (e.g. `finance-sync`, `finance-worker-loop`, `finance-bootstrap` in live mode) is constrained by the Google Sheets API per-minute quota (commonly **60 read/write requests per minute per user**).
+- When validating changes against the real sheet, assume quota is tight and prefer:
+  - incremental-only (avoid backfill bursts)
+  - small batches via `FINANCE_MAX_MESSAGES_PER_ITERATION`
+  - keep `FINANCE_SHEETS_RETRY_BUDGET_SECONDS` in mind (429 backoff may pause an iteration)
+
 ## Operations
 
 - Start the local background worker:
