@@ -35,6 +35,7 @@
       contacto@mail.machbank.cl
     - Assunto:
       Tu compra con MACHBANK
+    - OK
 
     B. Transferência enviada MACH
     - De:
