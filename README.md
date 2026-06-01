@@ -1,6 +1,22 @@
 # Finance Gmail Tracker
 
-Automatically parses bank transaction emails from Gmail and logs them to a Google Sheet. A containerized worker polls for new emails every 30 seconds, lists message IDs for the configured Gmail label, fetches full message bodies only for IDs not already in `data/state.json`, extracts transaction data using deterministic parsers, and appends rows to the canonical `Transactions` tab. When a transaction has `transaction_at`, the writer also creates or refreshes an on-demand monthly view tab named `Transactions MM-YYYY` using the spreadsheet locale's formula separator. When a new canonical transaction is inserted, the worker sends a Telegram notification directly. If a parser fails on an unknown email pattern, the failure is queued for later repair (typically via Hermes).
+Automatically parses bank transaction emails from Gmail and logs them to Google Sheets.
+A containerized worker polls the configured Gmail label every 30 seconds, lists message IDs first,
+fetches full bodies only for unseen IDs, parses transactions, dedupes them, and writes raw rows
+plus canonical transaction rows.
+
+The persistent canonical transaction channel is the `Transactions` tab.
+Monthly tabs named `Transactions MM-YYYY` are derived views that are created or refreshed on demand
+when a transaction has `transaction_at`. Spreadsheet locale determines the formula argument separator
+used for those monthly tabs.
+
+When a new canonical transaction is inserted, the worker sends a Telegram notification directly.
+That worker path uses `TELEGRAM_CHAT_ID` / `FINANCE_TELEGRAM_CHAT_ID` for the direct Bot API
+destination. For topic/thread delivery, set it to `chat_id:thread_id`; this repo's live runtime uses
+the same `Transactions` topic target for worker notifications and Hermes background/status messages.
+If a parser fails on an unknown email pattern, the failure is queued for later repair (typically via
+Hermes), and Hermes background/status messages use `HERMES_TELEGRAM_CHANNEL` /
+`FINANCE_HERMES_TELEGRAM_CHANNEL`.
 
 ## Supported Banks
 
@@ -10,13 +26,17 @@ Automatically parses bank transaction emails from Gmail and logs them to a Googl
 
 ## How It Works
 
-1. Gmail filters label incoming bank emails with `transactions`.
-2. The worker container polls the label by message ID and fetches only unseen message bodies.
-3. Each email is parsed into a canonical transaction (amount, merchant, date, type).
-4. Parsed transactions are deduped and written to three canonical Google Sheets tabs: `RawEmails`, `Transactions`, and `EmailTransactionLinks`.
-5. If a transaction has `transaction_at`, the writer creates or refreshes a monthly view tab named `Transactions MM-YYYY`; pt_BR spreadsheets receive semicolon-separated formulas and en_US spreadsheets receive comma-separated formulas.
-6. On successful insert, the worker sends a Telegram notification with the spreadsheet link.
-7. On parse failure, a repair event is queued; you can run [Hermes](https://github.com/NousResearch/hermes-agent) via `finance-drain-parse-failures` to fix the parser and backfill the failed row.
+1. Gmail filters label incoming bank emails with `transactions` by default.
+2. The worker polls Gmail for message IDs in that label and fetches only unseen message bodies.
+3. Each email is parsed into a canonical transaction shape.
+4. Parsed transactions are deduped and written to the canonical Google Sheets tabs:
+   - `RawEmails`
+   - `Transactions`
+   - `EmailTransactionLinks`
+5. If a transaction has `transaction_at`, the writer creates or refreshes a monthly view tab named `Transactions MM-YYYY`.
+6. Locale-specific formulas use semicolons for `pt_*` spreadsheets and commas otherwise.
+7. On successful insert, the worker sends a Telegram notification with the spreadsheet link.
+8. On parse failure, a repair event is queued; you can run [Hermes](https://github.com/NousResearch/hermes-agent) via `finance-drain-parse-failures` to fix the parser and backfill the failed row.
 
 ## Quick Start
 
@@ -26,7 +46,9 @@ docker compose up -d worker
 docker compose logs -f worker
 ```
 
-Worker logs include per-iteration timing, label-list counts, unseen-message fetch counts, message ingestion timing, Sheets upsert timing, and Telegram send timing. Use `docker compose logs --timestamps --tail=300 worker` when investigating notification delay.
+Worker logs include per-iteration timing, label-list counts, unseen-message fetch counts,
+message ingestion timing, Sheets upsert timing, and Telegram send timing.
+Use `docker compose logs --timestamps --tail=300 worker` when investigating notification delay.
 
 ## Setup
 
@@ -40,40 +62,95 @@ pytest
 
 All config is via env vars. Copy `.env.example` for the full list.
 
-When started with Docker Compose from this repository, the worker reads non-secret integration settings from the repo-local `.env` and Google Workspace OAuth credentials from `/home/nico/.hermes/.env`. Do not copy `GOOGLE_OAUTH_CLIENT_ID`, `GOOGLE_OAUTH_CLIENT_SECRET`, or `GOOGLE_OAUTH_TOKEN` into this repository. If your shell has an older exported `GOOGLE_OAUTH_TOKEN`, it can override the Hermes-managed value, so clear stale exports before running live Gmail commands.
+When started with Docker Compose from this repository, the worker reads non-secret integration settings
+from the repo-local `.env` and Google Workspace OAuth credentials from `/home/nico/.hermes/.env`.
+Do not copy Google OAuth secrets into this repository. If your shell has an older exported
+`GOOGLE_OAUTH_TOKEN`, it can override the Hermes-managed value, so clear stale exports before running
+live Gmail commands.
 
-Note: Google OAuth env vars are required only for live Google mode (writing to the real Sheet / reading from Gmail). If they are missing, commands should stay in dry-run/no-op mode.
+Dry-run/no-op behavior:
 
-| Variable | Required | Default |
-|----------|----------|---------|
-| `FINANCE_SHEET_ID` | yes | — |
-| `GOOGLE_OAUTH_CLIENT_ID` | live only | — |
-| `GOOGLE_OAUTH_CLIENT_SECRET` | live only | — |
-| `GOOGLE_OAUTH_TOKEN` | live only | — |
-| `FINANCE_GMAIL_LABEL` | no | `transactions` |
-| `FINANCE_STATE_PATH` | no | `./data/state.json` |
-| `FINANCE_QUEUE_PATH` | no | `./data/queue.jsonl` |
-| `FINANCE_NOTIFICATION_QUEUE_PATH` | no | `./data/telegram_notifications.jsonl` |
-| `FINANCE_PARSE_FAILURE_QUEUE_PATH` | no | `./data/parse_failures.jsonl` |
-| `FINANCE_SPREADSHEET_URL` | no | derived from sheet ID |
-| `FINANCE_MAX_MESSAGES_PER_ITERATION` | no | `20` |
-| `FINANCE_SHEETS_RETRY_BUDGET_SECONDS` | no | `60` |
-| `TELEGRAM_BOT_TOKEN` / `FINANCE_TELEGRAM_BOT_TOKEN` | no | — |
-| `TELEGRAM_CHAT_ID` / `FINANCE_TELEGRAM_CHAT_ID` | no | — |
+- If `FINANCE_SHEET_ID` or Google OAuth vars are missing, commands avoid Google APIs.
+- In that mode, live commands either print a no-op summary or write local dry-run files.
 
-Required OAuth scopes: `gmail.modify`, `gmail.settings.basic`, `spreadsheets`.
+Runtime variables:
+
+- `FINANCE_SHEET_ID`
+  - Target Google Sheet ID for live sync.
+- `FINANCE_GMAIL_LABEL`
+  - Gmail label to sync. Defaults to `transactions`.
+- `FINANCE_GMAIL_LABEL_ID`
+  - Optional pre-existing label ID. If absent, the label is created or looked up by name.
+- `FINANCE_PUBSUB_TOPIC`
+  - Optional Pub/Sub topic resource name for Gmail watch notifications.
+- `FINANCE_WEBHOOK_SECRET`
+  - Shared secret required by the webhook receiver.
+- `FINANCE_STATE_PATH`
+  - Persistent state file. Defaults to `./data/state.json`.
+- `FINANCE_QUEUE_PATH`
+  - Durable queue file. Defaults to `./data/queue.jsonl`.
+- `FINANCE_NOTIFICATION_QUEUE_PATH`
+  - Manual fallback queue file for queued Telegram notifications. Defaults to `./data/telegram_notifications.jsonl`.
+- `FINANCE_PARSE_FAILURE_QUEUE_PATH`
+  - Durable parse-failure queue file. Defaults to `./data/parse_failures.jsonl`.
+- `FINANCE_SPREADSHEET_URL`
+  - Optional spreadsheet URL override for notification messages.
+  - Defaults to `https://docs.google.com/spreadsheets/d/<FINANCE_SHEET_ID>/edit`.
+- `FINANCE_MAX_MESSAGES_PER_ITERATION`
+  - Caps how many unseen Gmail messages are fully fetched and processed per poll iteration.
+  - Defaults to `20`.
+- `FINANCE_SHEETS_RETRY_BUDGET_SECONDS`
+  - Total retry budget for Sheets API HTTP 429 backoff per operation.
+  - Defaults to `60`.
+- `TELEGRAM_BOT_TOKEN` / `FINANCE_TELEGRAM_BOT_TOKEN`
+  - Telegram bot token used by the worker and the manual fallback drain command.
+- `TELEGRAM_CHAT_ID` / `FINANCE_TELEGRAM_CHAT_ID`
+  - Telegram chat ID used by the worker and the manual fallback drain command for direct Bot API
+    notifications.
+  - May be either `chat_id` or `chat_id:thread_id` for a persistent Telegram topic.
+- `HERMES_TELEGRAM_CHANNEL` / `FINANCE_HERMES_TELEGRAM_CHANNEL`
+  - Hermes Telegram target for background/status/repair messages.
+  - Accepts friendly values like `Transactions`, `#Transactions`, and `telegram:#Transactions`.
+  - For reliable Telegram topic delivery, prefer the exact `chat_id:thread_id` or
+    `telegram:chat_id:thread_id` target shown by `hermes send --list telegram`.
+- `GOOGLE_OAUTH_CLIENT_ID`
+- `GOOGLE_OAUTH_CLIENT_SECRET`
+- `GOOGLE_OAUTH_TOKEN`
+  - JSON OAuth token payload.
+  - `GOOGLE_OAUTH_TOKEN_JSON` is also accepted for backward compatibility.
+
+Required OAuth scopes when running live:
+
+- `gmail.modify`
+- `gmail.settings.basic`
+- `spreadsheets`
 
 ## Commands
 
-| Command | Purpose |
-|---------|---------|
-| `finance-bootstrap` | Create Gmail label and Sheet tabs |
-| `finance-ensure-gmail-filters` | Dry-run Gmail filter plan by default; use `--live` to create filters and optionally backfill existing mail |
-| `finance-sync` | One-shot sync of labeled emails |
-| `finance-worker-loop --poll-interval-seconds 30` | Long-lived polling worker |
-| `finance-drain-telegram-notifications` | Manual fallback for queued Telegram notifications |
-| `finance-drain-parse-failures` | Spawn Hermes to fix each failed parse |
-| `finance-backfill ./fixtures ...` | Replay fixture files for testing |
+- `finance-bootstrap`
+  - Create the Gmail label and Sheet tabs.
+- `finance-ensure-gmail-filters`
+  - Dry-run Gmail filter plan by default.
+  - Use `--live` to create filters and optionally backfill existing mail.
+- `finance-sync`
+  - One-shot sync of labeled emails.
+- `finance-worker-loop --poll-interval-seconds 30`
+  - Long-lived polling worker.
+- `finance-process-queue`
+  - Drain queued Pub/Sub notifications.
+- `finance-renew-watch`
+  - Start or renew Gmail watch notifications.
+- `finance-webhook`
+  - Receive authenticated Pub/Sub push requests and enqueue them.
+- `finance-drain-telegram-notifications`
+  - Manual fallback for queued Telegram notifications.
+- `finance-drain-parse-failures`
+  - Spawn Hermes to fix each failed parse.
+  - Hermes status/repair routing follows `HERMES_TELEGRAM_CHANNEL`; direct worker transaction
+    notifications still use `TELEGRAM_CHAT_ID`. Set both to the same Telegram topic target when both
+    paths should land in the same `Transactions` thread.
+- `finance-backfill ./fixtures ...`
+  - Replay fixture files for testing.
 
 ## Operations
 

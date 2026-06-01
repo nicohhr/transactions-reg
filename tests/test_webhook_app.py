@@ -20,6 +20,7 @@ def test_pubsub_push_verifies_secret_and_enqueues(tmp_path: Path) -> None:
         sheet_id=None,
         gmail_label="transactions",
         gmail_label_id=None,
+        hermes_telegram_channel="Transactions",
         pubsub_topic=None,
         webhook_secret="secret",
         state_path=tmp_path / "state.json",
@@ -46,7 +47,19 @@ def test_pubsub_push_verifies_secret_and_enqueues(tmp_path: Path) -> None:
 
 
 def test_pubsub_push_rejects_invalid_secret(tmp_path: Path) -> None:
-    settings = Settings(None, "transactions", None, None, "secret", tmp_path / "state.json", tmp_path / "queue.jsonl", tmp_path / "telegram_notifications.jsonl", None, tmp_path / "parse_failures.jsonl")
+    settings = Settings(
+        sheet_id=None,
+        gmail_label="transactions",
+        gmail_label_id=None,
+        hermes_telegram_channel="Transactions",
+        pubsub_topic=None,
+        webhook_secret="secret",
+        state_path=tmp_path / "state.json",
+        queue_path=tmp_path / "queue.jsonl",
+        notification_queue_path=tmp_path / "telegram_notifications.jsonl",
+        spreadsheet_url=None,
+        parse_failure_queue_path=tmp_path / "parse_failures.jsonl",
+    )
     app = create_app(settings=settings, queue=JsonlQueue(settings.queue_path))
 
     response = app.test_client().post("/pubsub/push", json={}, headers={"X-Webhook-Secret": "wrong"})
@@ -55,7 +68,19 @@ def test_pubsub_push_rejects_invalid_secret(tmp_path: Path) -> None:
 
 
 def test_pubsub_push_rejects_malformed_payload(tmp_path: Path) -> None:
-    settings = Settings(None, "transactions", None, None, "secret", tmp_path / "state.json", tmp_path / "queue.jsonl", tmp_path / "telegram_notifications.jsonl", None, tmp_path / "parse_failures.jsonl")
+    settings = Settings(
+        sheet_id=None,
+        gmail_label="transactions",
+        gmail_label_id=None,
+        hermes_telegram_channel="Transactions",
+        pubsub_topic=None,
+        webhook_secret="secret",
+        state_path=tmp_path / "state.json",
+        queue_path=tmp_path / "queue.jsonl",
+        notification_queue_path=tmp_path / "telegram_notifications.jsonl",
+        spreadsheet_url=None,
+        parse_failure_queue_path=tmp_path / "parse_failures.jsonl",
+    )
     app = create_app(settings=settings, queue=JsonlQueue(settings.queue_path))
 
     response = app.test_client().post(

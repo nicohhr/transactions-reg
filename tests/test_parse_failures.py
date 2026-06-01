@@ -66,6 +66,7 @@ def _settings(tmp_path: Path) -> Settings:
         sheet_id="sheet-id",
         gmail_label="transactions",
         gmail_label_id=None,
+        hermes_telegram_channel="Transactions",
         pubsub_topic=None,
         webhook_secret=None,
         state_path=tmp_path / "state.json",

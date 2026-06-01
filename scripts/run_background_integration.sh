@@ -17,6 +17,13 @@ echo "Using Codex model gpt-5.4-mini for coding tasks"
 export FINANCE_SHEET_ID="1kg99tVTQQ1KmKY0CEQ9DX2GTA1CNPdDBzzkhl75vJcw"
 export FINANCE_PUBSUB_TOPIC="nico-transactions"
 export HERMES_ACCEPT_HOOKS=1
+HERMES_TELEGRAM_CHANNEL="${HERMES_TELEGRAM_CHANNEL:-Transactions}"
+case "$HERMES_TELEGRAM_CHANNEL" in
+  telegram:*) HERMES_TELEGRAM_TARGET="$HERMES_TELEGRAM_CHANNEL" ;;
+  *:*) HERMES_TELEGRAM_TARGET="telegram:$HERMES_TELEGRAM_CHANNEL" ;;
+  \#*) HERMES_TELEGRAM_TARGET="telegram:$HERMES_TELEGRAM_CHANNEL" ;;
+  *) HERMES_TELEGRAM_TARGET="telegram:#$HERMES_TELEGRAM_CHANNEL" ;;
+esac
 
 IMPLEMENT_PROMPT=$(cat <<'EOF'
 You are finishing the finance Gmail tracker integration in /home/nico/transactions-reg.
@@ -114,7 +121,7 @@ Next step: inspect the latest repo state, test results, and any running containe
 EOF
 )
 
-hermes --yolo -z "Use send_message to send a Telegram home-channel message with exactly this content, verbatim between the markers. Do not do anything else.
+hermes --yolo -z "Use send_message to send a Telegram message to ${HERMES_TELEGRAM_TARGET} with exactly this content, verbatim between the markers. Do not do anything else.
 BEGIN_MESSAGE
 $STATUS_MESSAGE
 END_MESSAGE"

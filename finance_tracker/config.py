@@ -21,6 +21,7 @@ class Settings:
     sheet_id: str | None
     gmail_label: str
     gmail_label_id: str | None
+    hermes_telegram_channel: str
     pubsub_topic: str | None
     webhook_secret: str | None
     state_path: Path
@@ -39,6 +40,7 @@ class Settings:
             sheet_id=sheet_id,
             gmail_label=os.getenv("FINANCE_GMAIL_LABEL", "transactions"),
             gmail_label_id=_env("FINANCE_GMAIL_LABEL_ID"),
+            hermes_telegram_channel=_env("HERMES_TELEGRAM_CHANNEL", "FINANCE_HERMES_TELEGRAM_CHANNEL") or "Transactions",
             pubsub_topic=_env("FINANCE_PUBSUB_TOPIC"),
             webhook_secret=_env("FINANCE_WEBHOOK_SECRET"),
             state_path=Path(os.getenv("FINANCE_STATE_PATH", "./data/state.json")),

@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import cast
 
 from finance_tracker.config import Settings
 from finance_tracker.models import CanonicalTransaction, EmailMessage
-from finance_tracker.state import JsonStateStore, State
+from finance_tracker.notifications import TelegramSender
+from finance_tracker.state import JsonStateStore, JsonlQueue, State
+from finance_tracker.worker import ingest_messages, process_notifications
 from finance_tracker.worker_loop import run_worker_iteration, sync_labeled_messages
-
 
 def _fixture_text(name: str) -> str:
     return (Path(__file__).parent / "fixtures" / name).read_text(encoding="utf-8")
@@ -42,6 +44,21 @@ class FakeGmailClient:
 
     def history_since(self, history_id: str):  # pragma: no cover - protocol compatibility only
         return history_id, []
+
+    def watch(self, label_id: str, topic: str) -> dict[str, str]:
+        raise AssertionError("not used in worker loop tests")
+
+    def get_or_create_label(self, name: str) -> str:
+        raise AssertionError("not used in worker loop tests")
+
+    def modify_message_labels(self, message_id: str, add_label_ids: list[str], remove_label_ids: list[str] | None = None) -> None:
+        raise AssertionError("not used in worker loop tests")
+
+    def list_filters(self) -> list[dict[str, object]]:
+        raise AssertionError("not used in worker loop tests")
+
+    def create_filter(self, body: dict[str, object]) -> dict[str, object]:
+        raise AssertionError("not used in worker loop tests")
 
 
 class FakeSheetsWriter:
@@ -110,6 +127,7 @@ def settings(tmp_path: Path, max_messages_per_iteration: int = 20) -> Settings:
         sheet_id="sheet-id",
         gmail_label="transactions",
         gmail_label_id=None,
+        hermes_telegram_channel="Transactions",
         pubsub_topic=None,
         webhook_secret=None,
         state_path=tmp_path / "state.json",
@@ -222,7 +240,7 @@ def test_sync_labeled_messages_sends_one_notification_for_one_inserted_transacti
         client,
         sheets,
         state_store,
-        telegram_sender=telegram_sender,
+        telegram_sender=cast(TelegramSender, telegram_sender),
     )
 
     assert processed == 1
@@ -242,7 +260,7 @@ def test_sync_labeled_messages_does_not_send_when_transaction_is_not_inserted(tm
         client,
         sheets,
         state_store,
-        telegram_sender=telegram_sender,
+        telegram_sender=cast(TelegramSender, telegram_sender),
     )
 
     assert processed == 1
@@ -292,8 +310,64 @@ def test_run_worker_iteration_does_not_emit_on_empty_poll(tmp_path: Path) -> Non
         queue,
         state_store,
         live_enabled=True,
-        telegram_sender=telegram_sender,
+        telegram_sender=cast(TelegramSender, telegram_sender),
     )
 
     assert processed == 0
     assert telegram_sender.calls == []
+
+
+def test_run_worker_iteration_skips_queue_and_google_clients_when_live_runtime_is_disabled(tmp_path: Path) -> None:
+    class GuardedGmailClient:
+        def list_message_ids(self, query: str | None = None, after: str | None = None, before: str | None = None) -> list[str]:
+            raise AssertionError("dry-run worker iteration should not list Gmail messages")
+
+        def get_message(self, message_id: str) -> EmailMessage:
+            raise AssertionError("dry-run worker iteration should not fetch Gmail messages")
+
+        def list_messages(self, query: str | None = None, after: str | None = None, before: str | None = None) -> list[EmailMessage]:
+            raise AssertionError("dry-run worker iteration should not list Gmail messages")
+
+        def history_since(self, history_id: str):
+            raise AssertionError("dry-run worker iteration should not inspect Gmail history")
+
+        def watch(self, label_id: str, topic: str) -> dict[str, str]:
+            raise AssertionError("dry-run worker iteration should not create Gmail watches")
+
+        def get_or_create_label(self, name: str) -> str:
+            raise AssertionError("dry-run worker iteration should not create Gmail labels")
+
+        def modify_message_labels(self, message_id: str, add_label_ids: list[str], remove_label_ids: list[str] | None = None) -> None:
+            raise AssertionError("dry-run worker iteration should not modify Gmail labels")
+
+        def list_filters(self) -> list[dict[str, object]]:
+            raise AssertionError("dry-run worker iteration should not list Gmail filters")
+
+        def create_filter(self, body: dict[str, object]) -> dict[str, object]:
+            raise AssertionError("dry-run worker iteration should not create Gmail filters")
+
+    class GuardedSheetsWriter:
+        def append_raw_email(self, message: EmailMessage, parse_status: str, error: str | None = None) -> None:
+            raise AssertionError("dry-run worker iteration should not append raw email rows")
+
+        def upsert_transaction(self, transaction: CanonicalTransaction) -> bool:
+            raise AssertionError("dry-run worker iteration should not upsert transactions")
+
+        def link_email(self, gmail_message_id: str, canonical_id: str, relationship: str) -> None:
+            raise AssertionError("dry-run worker iteration should not link emails")
+
+    class GuardedTelegramSender:
+        def send_new_transaction(self, transaction: CanonicalTransaction, message: EmailMessage, spreadsheet_url: str | None) -> None:
+            raise AssertionError("dry-run worker iteration should not send Telegram notifications")
+
+    processed = run_worker_iteration(
+        settings(tmp_path),
+        GuardedGmailClient(),
+        GuardedSheetsWriter(),
+        JsonlQueue(tmp_path / "queue.jsonl"),
+        JsonStateStore(tmp_path / "state.json"),
+        live_enabled=False,
+        telegram_sender=cast(TelegramSender, GuardedTelegramSender()),
+    )
+
+    assert processed == 0

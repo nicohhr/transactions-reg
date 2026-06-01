@@ -14,6 +14,7 @@ def settings(label_id: str | None = None) -> Settings:
         sheet_id=None,
         gmail_label="transactions",
         gmail_label_id=label_id,
+        hermes_telegram_channel="Transactions",
         pubsub_topic="projects/project/topics/gmail-transactions",
         webhook_secret=None,
         state_path=Path("state.json"),

@@ -5,6 +5,7 @@
 - Before any `git commit` in this repository, update `README.md` and this `AGENTS.md` so they match the current runtime behavior, environment variables, cron jobs or the explicit absence of cron jobs, and the supported operational commands.
 - Treat those documentation updates as part of the same commit as the code change they describe.
 - Do not commit repo changes until the documentation is current enough that Hermes can understand how the integration works from the repo itself.
+- After repo changes, also update Hermes Agent's `transaction-reg` skill when both conditions are true: Hermes Agent is installed on the host machine, and Hermes Agent has a skill that interfaces with this repository's integration.
 
 ## Architecture
 
@@ -14,8 +15,9 @@
 - Pub/Sub push support is optional. When configured, the webhook only authenticates the push request, decodes the payload, and writes it to `FINANCE_QUEUE_PATH`.
 - The queue is durable JSONL on disk. Duplicate or out-of-order notifications must remain harmless.
 - Interrupted queue batches are held in `FINANCE_QUEUE_PATH.processing` and retried automatically on the next worker run.
-- Telegram notifications are sent directly from the worker when a newly inserted canonical transaction is found. The JSONL notification queue and drain command are manual fallback tools only.
-- Deterministic parser failures are written to `FINANCE_PARSE_FAILURE_QUEUE_PATH` as durable JSONL events. Draining that queue spawns Hermes from the repository workdir, one event at a time.
+- Telegram notifications for newly inserted canonical transactions are sent directly from the worker via `TELEGRAM_CHAT_ID` / `FINANCE_TELEGRAM_CHAT_ID`. The value can be `chat_id` or `chat_id:thread_id`; the live local runtime uses the `Transactions` topic target. The JSONL notification queue and drain command are manual fallback tools only.
+- Hermes background/status/repair routing uses `HERMES_TELEGRAM_CHANNEL` / `FINANCE_HERMES_TELEGRAM_CHANNEL`. For the same `Transactions` topic, set this to the same `chat_id:thread_id` target as the worker; friendly `Transactions` values are only fallback normalization for Hermes targets that exist in its channel directory.
+- Deterministic parser failures are written to `FINANCE_PARSE_FAILURE_QUEUE_PATH` as durable JSONL events. Draining that queue spawns Hermes from the repository workdir, one event at a time, and Hermes status messages follow the configured Hermes channel.
 - Google API access is optional. If OAuth env vars are absent, commands stay in dry-run/no-op mode and do not call Google APIs.
 - The Gmail label defaults to `transactions`.
 - Gmail filter management requires the `gmail.settings.basic` OAuth scope when run live.
@@ -32,7 +34,7 @@
 - **Docker Compose env loading**: services load repo-local `.env` for integration settings and `/home/nico/.hermes/.env` for Hermes-managed Google Workspace OAuth credentials. Keep Google OAuth secrets out of the repository.
 - **Telegram notifications**: the worker sends new-transaction messages directly when it inserts a new canonical transaction. No scheduled Hermes or cron watcher is required.
 - **Delay diagnostics**: worker logs include per-iteration elapsed time, label-list counts, unseen-message fetch counts, message ingestion timing, Sheets upsert timing, and Telegram send timing. Use `docker compose logs --timestamps --tail=300 worker` to correlate Gmail receipt, processing, and notification stages.
-- **Parse-failure repairs**: parser failures are written to `data/parse_failures.jsonl` and can be drained with `finance-drain-parse-failures` to spawn Hermes for each failure event. (If you run a cron watcher externally, document it alongside your ops tooling.)
+- **Parse-failure repairs**: parser failures are written to `data/parse_failures.jsonl` and can be drained with `finance-drain-parse-failures` to spawn Hermes for each failure event. Hermes status/repair routing follows `HERMES_TELEGRAM_CHANNEL`. (If you run a cron watcher externally, document it alongside your ops tooling.)
 
 ## Runtime Modes
 
@@ -49,6 +51,8 @@
   - `docker compose --profile pubsub up -d webhook` starts the optional webhook container.
 - Parser recovery mode:
   - `finance-drain-parse-failures` drains parser failure events and spawns Hermes for each event.
+  - Hermes status/repair routing follows `HERMES_TELEGRAM_CHANNEL`; direct worker transaction
+    notifications still use `TELEGRAM_CHAT_ID`.
 - Dry-run mode:
   - If Google OAuth vars or `FINANCE_SHEET_ID` are missing, commands avoid Google APIs and either no-op or write to local dry-run files.
 
@@ -73,7 +77,14 @@
 - `TELEGRAM_BOT_TOKEN` / `FINANCE_TELEGRAM_BOT_TOKEN`
   - Telegram bot token used by the worker and the manual fallback drain command.
 - `TELEGRAM_CHAT_ID` / `FINANCE_TELEGRAM_CHAT_ID`
-  - Telegram chat ID used by the worker and the manual fallback drain command.
+  - Telegram chat ID used by the worker and the manual fallback drain command for direct Bot API
+    notifications.
+  - May include a topic/thread suffix as `chat_id:thread_id`.
+- `HERMES_TELEGRAM_CHANNEL` / `FINANCE_HERMES_TELEGRAM_CHANNEL`
+  - Hermes target for background/status/repair messages.
+  - Accepts friendly values like `Transactions`, `#Transactions`, and `telegram:#Transactions`.
+  - For reliable topic delivery, prefer the exact `chat_id:thread_id` or
+    `telegram:chat_id:thread_id` target shown by `hermes send --list telegram`.
 - `FINANCE_PARSE_FAILURE_QUEUE_PATH`
   - Durable parse-failure queue file. Defaults to `./data/parse_failures.jsonl`.
 - `FINANCE_SPREADSHEET_URL`
