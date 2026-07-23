@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+from datetime import datetime
 
 from finance_tracker.models import CashflowEffect, EmailMessage, ParsedTransaction, Provider, TransactionStatus, TransactionType
 from finance_tracker.parsers.base import ParseError, amount_to_int, currency_from_amount, field, mask_identifier, parse_datetime
@@ -20,6 +21,18 @@ def _regex(text: str, pattern: str) -> str | None:
     return match.group(1).strip() if match else None
 
 
+def _mach_datetime(value: str | None) -> datetime | None:
+    parsed = parse_datetime(value)
+    if parsed or not value:
+        return parsed
+    for fmt in ("%d/%m/%Y - %H:%M", "%d/%m/%Y %H:%M"):
+        try:
+            return datetime.strptime(value.strip(), fmt)
+        except ValueError:
+            continue
+    return None
+
+
 def parse_mach(message: EmailMessage) -> ParsedTransaction:
     subject = message.subject.lower()
     if "compra" in subject:
@@ -33,17 +46,28 @@ def parse_mach(message: EmailMessage) -> ParsedTransaction:
 
 def parse_mach_purchase(message: EmailMessage) -> ParsedTransaction:
     text = message.body
-    amount_raw = (
-        field(text, "Monto CLP")
-        or _regex(text, r"Monto\s+CLP\s*\$\s*([\d.]+)")
-        or _regex(text, r"Monto\s*\(moneda original\)\s*\$\s*([\d.]+\s*[A-Z]{3})")
-    )
+    squashed = _squash(text)
+    credit_card_layout = "tarjeta de crédito machbank" in message.subject.lower() or "Monto pagado" in squashed
+    legacy_layout = "Detalle de pago" in squashed
+
+    amount_raw = _regex(text, r"Monto\s+pagado\s*\$\s*([\d.]+)") or _regex(text, r"\bTotal\s*\$\s*([\d.]+)")
+    amount_raw = amount_raw or field(text, "Monto CLP") or _regex(text, r"Monto\s+CLP\s*\$\s*([\d.]+)")
+    amount_raw = amount_raw or _regex(text, r"Monto\s*\(moneda original\)\s*\$\s*([\d.]+\s*[A-Z]{3})")
     if not amount_to_int(amount_raw):
         amount_raw = _regex(text, r"Monto\s+CLP\s*\$\s*([\d.]+)") or _regex(text, r"Monto\s*\(moneda original\)\s*\$\s*([\d.]+\s*[A-Z]{3})")
     original_raw = field(text, "Monto moneda original") or _regex(text, r"Monto\s*\(moneda original\)\s*\$\s*([\d.]+\s*[A-Z]{3})")
-    transaction_at = parse_datetime(field(text, "Fecha y hora") or _regex(text, r"Fecha y\s*hora\s*(\d{2}-\d{2}-\d{4}\s+\d{2}:\d{2}(?::\d{2})?)"))
-    reference = field(text, "Identificador Visa") or _regex(text, r"Identificador\s+Visa\s*(\d+)")
-    merchant = field(text, "Comercio") or _between(text, r"Comercio", r"Monto\s*\(moneda original\)")
+    date_raw = _regex(text, r"Fecha\s+y\s+hora(?:\s+de\s+pago)?\s*(\d{2}/\d{2}/\d{4}\s*-\s*\d{2}:\d{2}(?::\d{2})?)")
+    date_raw = date_raw or field(text, "Fecha y hora") or _regex(text, r"Fecha y\s*hora\s*(\d{2}-\d{2}-\d{4}\s+\d{2}:\d{2}(?::\d{2})?)")
+    transaction_at = _mach_datetime(date_raw)
+    reference = _regex(text, r"Nr\.\s*identificador\s+de\s+la\s+compra\s*([A-Za-z0-9-]+)")
+    reference = reference or _regex(text, r"Código\s+de\s+transacci[oó]n\s+MACH\s*([A-Za-z0-9-]+)")
+    reference = reference or field(text, "Identificador Visa") or _regex(text, r"Identificador\s+Visa\s*(\d+)")
+    if credit_card_layout:
+        merchant = _between(text, r"Comercio", r"Monto\s+pagado")
+    elif legacy_layout:
+        merchant = _between(text, r"Comercio", r"(?:Código\s+del\s+comercio|Mensaje)")
+    else:
+        merchant = field(text, "Comercio") or _between(text, r"Comercio", r"Monto\s*\(moneda original\)")
     if merchant and " Monto" in merchant:
         merchant = merchant.split(" Monto", 1)[0].strip()
     if not amount_raw or not merchant or not transaction_at:
@@ -66,7 +90,7 @@ def parse_mach_purchase(message: EmailMessage) -> ParsedTransaction:
         merchant=merchant,
         reference_code=reference,
         account_provider="mach",
-        instrument_type="debit_card",
+        instrument_type="credit_card" if credit_card_layout else "debit_card",
         card_last4=card_last4,
         evidence={"amount": amount_raw, "merchant": merchant, "reference": reference or ""},
     )

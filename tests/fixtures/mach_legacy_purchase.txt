@@ -1,0 +1,29 @@
+MACHBANK                 success         Comprobante
+de pago
+
+Hola PERSONA EJEMPLO, a continuación revisa
+el detalle de tu compra realizada con MACH.
+
+Detalle de pago
+
+  Total
+
+$12.577
+
+  Comercio
+
+ENTEL S.A.
+  Mensaje
+
+12345678-9
+Código de transaccion MACH
+
+7b165912-319e-4345-b435-fde011081b8b
+Código de autorizacion
+
+affaf09e5a3af72
+Fecha y hora de pago
+
+28/06/2026 - 14:55      Acerca de este cargo
+
+Este comprobante no es una boleta ni una factura.

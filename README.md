@@ -14,9 +14,10 @@ When a new canonical transaction is inserted, the worker sends a Telegram notifi
 That worker path uses `TELEGRAM_CHAT_ID` / `FINANCE_TELEGRAM_CHAT_ID` for the direct Bot API
 destination. For topic/thread delivery, set it to `chat_id:thread_id`; this repo's live runtime uses
 the same `Transactions` topic target for worker notifications and Hermes background/status messages.
-If a parser fails on an unknown email pattern, the failure is queued for later repair (typically via
-Hermes), and Hermes background/status messages use `HERMES_TELEGRAM_CHANNEL` /
-`FINANCE_HERMES_TELEGRAM_CHANNEL`.
+If a parser fails on an unknown email pattern, the worker fsyncs a self-contained repair event before
+marking that Gmail message handled. A host cron watcher then drains one event at a time and launches
+Hermes from this repository. Hermes background/status messages use `HERMES_TELEGRAM_CHANNEL` /
+`FINANCE_HERMES_TELEGRAM_CHANNEL`; the watcher is unrelated to direct worker Telegram delivery.
 
 ## Supported Banks
 
@@ -36,7 +37,8 @@ Hermes), and Hermes background/status messages use `HERMES_TELEGRAM_CHANNEL` /
 5. If a transaction has `transaction_at`, the writer creates or refreshes a monthly view tab named `Transactions MM-YYYY`.
 6. Locale-specific formulas use semicolons for `pt_*` spreadsheets and commas otherwise.
 7. On successful insert, the worker sends a Telegram notification with the spreadsheet link.
-8. On parse failure, a repair event is queued; you can run [Hermes](https://github.com/NousResearch/hermes-agent) via `finance-drain-parse-failures` to fix the parser and backfill the failed row.
+8. On parse failure, a stable-ID repair event is durably queued before the Gmail message is marked handled, so repeated polls do not append duplicate raw rows or repair events.
+9. The host watcher claims at most one event per minute, invokes [Hermes](https://github.com/NousResearch/hermes-agent) with a bounded self-contained prompt, and records success in `data/parse_failures.handled.jsonl`. Failed launches remain in `.processing` for retry and move to `data/parse_failures.failed.jsonl` after the configured attempt cap.
 
 ## Quick Start
 
@@ -93,6 +95,12 @@ Runtime variables:
   - Manual fallback queue file for queued Telegram notifications. Defaults to `./data/telegram_notifications.jsonl`.
 - `FINANCE_PARSE_FAILURE_QUEUE_PATH`
   - Durable parse-failure queue file. Defaults to `./data/parse_failures.jsonl`.
+- `FINANCE_PARSE_FAILURE_MAX_ATTEMPTS`
+  - Maximum Hermes launch attempts before an event moves to `parse_failures.failed.jsonl`.
+  - Defaults to `3`.
+- `FINANCE_RUNTIME_UID` / `FINANCE_RUNTIME_GID`
+  - UID/GID used by Compose worker and webhook processes for writable bind-mounted `data/` files.
+  - Both default to `1000` on this deployment.
 - `FINANCE_SPREADSHEET_URL`
   - Optional spreadsheet URL override for notification messages.
   - Defaults to `https://docs.google.com/spreadsheets/d/<FINANCE_SHEET_ID>/edit`.
@@ -145,16 +153,43 @@ Required OAuth scopes when running live:
 - `finance-drain-telegram-notifications`
   - Manual fallback for queued Telegram notifications.
 - `finance-drain-parse-failures`
-  - Spawn Hermes to fix each failed parse.
-  - Hermes status/repair routing follows `HERMES_TELEGRAM_CHANNEL`; direct worker transaction
-    notifications still use `TELEGRAM_CHAT_ID`. Set both to the same Telegram topic target when both
-    paths should land in the same `Transactions` thread.
+  - Claim and spawn Hermes for one failed parse by default.
+  - `--max-events N` bounds work per invocation; `--max-attempts N` overrides the retry cap.
+  - `--status` reports active, processing, handled, and failed counts without claiming or spawning.
+  - Successful events get durable handled receipts. Launch errors remain safely retryable in
+    `parse_failures.jsonl.processing`; exhausted events retain their full payload in
+    `parse_failures.failed.jsonl`.
 - `finance-backfill ./fixtures ...`
   - Replay fixture files for testing.
 
 ## Operations
 
 CRITICAL: before any `git commit`, update this `README.md` and `AGENTS.md` in the same commit so they reflect the current runtime behavior, environment variables, cron jobs or lack of cron jobs, and operational commands.
+
+The deployed host crontab runs the parse-failure watcher every minute:
+
+```cron
+* * * * * /home/nico/transactions-reg/scripts/run_parse_failure_watcher.sh >> /home/nico/transactions-reg/.hermes_tmp/parse_failure_watcher.log 2>&1
+```
+
+The wrapper uses `flock`, repairs legacy root-owned parse-failure artifacts through a one-shot root
+Compose command only when needed, and drains one event. The normal Compose services now run as
+`FINANCE_RUNTIME_UID:FINANCE_RUNTIME_GID`, preventing newly created queue files from becoming
+root-owned. This cron launches repair agents only; it does not drain Telegram notifications.
+
+Operational checks:
+
+```bash
+./.venv/bin/finance-drain-parse-failures --status
+crontab -l
+tail -100 .hermes_tmp/parse_failure_watcher.log
+```
+
+The 14 events that existed before watcher activation are preserved without execution at
+`data/parse_failures.pre-watcher-20260723.jsonl`. The updated MACH parser accepts all 14 in local
+read-only replay. A later canonical-ID upsert verification found all 14 already present in the
+production `Transactions` tab, so it inserted no additional rows and did not send Hermes or
+Telegram events.
 
 ## Recovery
 
@@ -163,7 +198,10 @@ CRITICAL: before any `git commit`, update this `README.md` and `AGENTS.md` in th
 3. Run `finance-bootstrap`, then `finance-sync` once.
 4. Restart with `docker compose up -d worker`.
 
-Interrupted queue batches are kept as `.processing` files and retried automatically.
+Interrupted parse-failure work remains in `.processing`; handled receipts prevent a completed event
+from launching twice if the process stops between receipt creation and queue cleanup. A launch error
+is retried on later watcher runs up to the attempt cap. Inspect `parse_failures.failed.jsonl` and
+manually requeue only after resolving the underlying agent/runtime failure.
 
 ## Adding a Bank
 

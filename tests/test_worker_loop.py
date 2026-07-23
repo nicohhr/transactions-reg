@@ -218,7 +218,7 @@ def test_sync_labeled_messages_continues_after_unparseable_messages(tmp_path: Pa
     state = state_store.load()
     assert processed == 1
     assert state.last_history_id == "12"
-    assert state.processed_message_ids == ["msg-1"]
+    assert state.processed_message_ids == ["msg-1", "msg-unsupported"]
     assert sheets.raw_rows == [
         "msg-1:pending:",
         "msg-unsupported:pending:",

@@ -45,6 +45,41 @@ hora 16-05-2026 13:44    Identificador Visa
     assert parsed.reference_code == "386136602699820"
 
 
+def test_mach_legacy_purchase_extracts_expected_fields() -> None:
+    message = EmailMessage("mach-legacy-purchase", None, None, None, "MACH <contacto@mail.machbank.cl>", "Tu compra con MACH", fixture_text("mach_legacy_purchase.txt"))
+
+    parsed = parse_email(message)
+
+    assert parsed.transaction_type == TransactionType.CARD_PURCHASE
+    assert parsed.amount == -12577
+    assert parsed.merchant == "ENTEL S.A."
+    assert parsed.transaction_at.isoformat() == "2026-06-28T14:55:00"
+    assert parsed.reference_code == "7b165912-319e-4345-b435-fde011081b8b"
+    assert parsed.instrument_type == "debit_card"
+
+
+def test_mach_credit_card_purchase_extracts_expected_fields() -> None:
+    message = EmailMessage(
+        "mach-credit-card-purchase",
+        None,
+        None,
+        None,
+        "MACHBANK <contacto@mail.machbank.cl>",
+        "Has hecho una compra con tu Tarjeta de Crédito MACHBANK",
+        fixture_text("mach_credit_card_purchase.txt"),
+    )
+
+    parsed = parse_email(message)
+
+    assert parsed.transaction_type == TransactionType.CARD_PURCHASE
+    assert parsed.amount == -12990
+    assert parsed.merchant == "COPEC ASISTIDO"
+    assert parsed.card_last4 == "5086"
+    assert parsed.transaction_at.isoformat() == "2026-06-18T21:25:00"
+    assert parsed.reference_code == "J91qFz8T"
+    assert parsed.instrument_type == "credit_card"
+
+
 def test_mach_outgoing_transfer_extracts_expected_fields() -> None:
     message = EmailMessage("mach-transfer-1", None, None, None, "MACHBANK <no-reply@mail.machbank.cl>", "Realizaste una transferencia a PERSONA", fixture_text("mach_transfer_out.txt"))
 

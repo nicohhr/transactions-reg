@@ -3,6 +3,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 import json
+import os
 from pathlib import Path
 from typing import Any, Iterator
 
@@ -51,6 +52,8 @@ class JsonlQueue:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self.path.open("a", encoding="utf-8") as handle:
             handle.write(json.dumps(item, sort_keys=True) + "\n")
+            handle.flush()
+            os.fsync(handle.fileno())
 
     def drain(self) -> list[dict[str, Any]]:
         if not self.path.exists():
@@ -80,3 +83,18 @@ class JsonlQueue:
             return
         if source_path.exists():
             source_path.unlink()
+
+    def replace_claimed(self, items: list[dict[str, Any]], source_path: Path | None) -> None:
+        """Persist the unhandled tail of a claimed batch without losing new enqueues."""
+        if source_path is None:
+            return
+        if not items:
+            self.ack(source_path)
+            return
+
+        source_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = source_path.with_suffix(source_path.suffix + ".tmp")
+        with tmp.open("w", encoding="utf-8") as handle:
+            for item in items:
+                handle.write(json.dumps(item, sort_keys=True) + "\n")
+        tmp.replace(source_path)

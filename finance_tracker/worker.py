@@ -74,6 +74,10 @@ def ingest_messages(
             sheets.append_raw_email(message, parse_status="failed", error=str(exc))
             if parse_failure_queue_path is not None and settings is not None:
                 enqueue_parse_failure(parse_failure_queue_path, message, exc, settings)
+                # The durable parse-failure queue owns retries. Mark the Gmail
+                # message handled only after enqueue succeeds so a queue write
+                # error cannot silently discard the repair request.
+                state.processed_message_ids.append(message.gmail_message_id)
             logger.info("Parser failed for Gmail message %s: %s", message.gmail_message_id, exc)
         except Exception as exc:
             if _is_sheets_rate_limit(exc):

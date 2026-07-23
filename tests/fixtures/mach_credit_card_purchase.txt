@@ -1,0 +1,13 @@
+MACH
+Comprobante de compra con tu Tarjeta de Crédito MACHBANK
+
+Detalle
+
+Comercio    COPEC ASISTIDO      Monto pagado    $12.990
+Cantidad de cuotas    0      Tipo de tarjeta de crédito    Física
+Últimos 4 dígitos de la tarjeta    5086      Fecha y hora
+18/06/2026 - 21:25        Nr. identificador de la compra
+J91qFz8T           Beneficio JetSmart 40% dcto      Acerca de
+este cargo
+
+Este comprobante no es una boleta ni una factura.
